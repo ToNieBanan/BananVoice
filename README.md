@@ -5,6 +5,8 @@ zmieniony — płynnie, bez zacinania i trzasków.
 
 ![Ikona BananVoice](bananvoice.png)
 
+![Nowoczesne ciemne GUI BananVoice](podglad-gui.png)
+
 ## Pobieranie
 
 Pobierz **BananVoice.exe** z Releases v1.0 i uruchom. Nie trzeba nic instalować.

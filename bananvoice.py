@@ -472,18 +472,33 @@ class AudioEngine:
 
 
 # --------------------------------------------------------------------------
-# GUI
+# GUI — nowoczesny ciemny wygląd, zaokrąglone przyciski i suwaki
 # --------------------------------------------------------------------------
 def run_gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    # Paleta: głęboki granat, fioletowe karty, bananowa żółć i mięta.
+    BG = "#0d1026"
+    BG2 = "#171b3d"
+    CARD = "#1d2147"
+    CARD_EDGE = "#343a75"
+    BUTTON = "#2b3168"
+    BUTTON_HOVER = "#394184"
+    FG = "#ffffff"
+    MUTED = "#b9bdf0"
+    ACCENT = "#ffd21f"
+    GREEN = "#2fe08a"
+    GREEN_DARK = "#07351d"
+    RED = "#ff5a6e"
+    FONT = "Segoe UI"
+
     engine = AudioEngine()
     root = tk.Tk()
     root.title(APP_NAME + " — modulator głosu")
-    root.geometry("580x840")
-    root.minsize(540, 780)
-    root.configure(bg="#1b1e3a")
+    root.geometry("640x940")
+    root.minsize(600, 820)
+    root.configure(bg=BG)
     ico = icon_path()
     if ico:
         try:
@@ -491,27 +506,283 @@ def run_gui():
         except Exception:
             pass
 
-    fg, accent, panel = "#ffffff", "#ffd21f", "#262a52"
-    tk.Label(root, text="🍌🎙️ BananVoice", font=("Segoe UI", 24, "bold"),
-             bg="#1b1e3a", fg=accent).pack(pady=(14, 2))
-    tk.Label(root, text="Modulator głosu na żywo",
-             font=("Segoe UI", 12), bg="#1b1e3a", fg="#c9cdf5").pack()
+    # Ciemny styl list wyboru urządzeń.
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure(
+        "Dark.TCombobox", fieldbackground="#12163a", background="#12163a",
+        foreground=FG, arrowcolor=ACCENT, bordercolor=CARD_EDGE,
+        lightcolor=CARD_EDGE, darkcolor=CARD_EDGE, padding=7,
+        font=(FONT, 11))
+    style.map(
+        "Dark.TCombobox",
+        fieldbackground=[("readonly", "#12163a")],
+        foreground=[("readonly", FG)],
+        selectbackground=[("readonly", "#12163a")],
+        selectforeground=[("readonly", FG)])
 
-    status_var = tk.StringVar(value="WYŁĄCZONY — wybierz mikrofon i kliknij START")
-    status = tk.Label(root, textvariable=status_var,
-                      font=("Segoe UI", 13, "bold"), bg="#5a1f2e", fg=fg,
-                      pady=8)
-    status.pack(fill="x", padx=18, pady=12)
+    def rounded_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
+        """Zaokrąglony prostokąt na Canvas (tkinter nie ma go wprost)."""
+        radius = max(0, min(radius, (x2 - x1) / 2, (y2 - y1) / 2))
+        points = [
+            x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+            x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+            x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
+        ]
+        return canvas.create_polygon(points, smooth=True, **kwargs)
 
-    # Poziom głosu
-    meter = tk.Canvas(root, height=16, bg="#11132a", highlightthickness=0)
-    meter.pack(fill="x", padx=18)
-    meter_bar = meter.create_rectangle(0, 0, 0, 16, fill="#37d67a", width=0)
+    class RoundedButton(tk.Canvas):
+        """Duży, zaokrąglony i łatwy do kliknięcia przycisk."""
+
+        def __init__(self, parent, text, command, fill=BUTTON,
+                     hover=BUTTON_HOVER, fg=FG, font_size=13, height=56,
+                     outline=CARD_EDGE, selected_fill=GREEN,
+                     selected_fg=GREEN_DARK):
+            super().__init__(parent, height=height, bg=BG,
+                             highlightthickness=0, cursor="hand2")
+            self.text = text
+            self.command = command
+            self.fill = fill
+            self.hover = hover
+            self.fg = fg
+            self.font = (FONT, font_size, "bold")
+            self.outline = outline
+            self.selected_fill = selected_fill
+            self.selected_fg = selected_fg
+            self.selected = False
+            self._hovering = False
+            self.bind("<Configure>", lambda _e: self._draw())
+            self.bind("<Enter>", self._on_enter)
+            self.bind("<Leave>", self._on_leave)
+            self.bind("<Button-1>", lambda _e: self.command())
+            self.bind("<ButtonPress-1>", lambda _e: self._draw(pressed=True))
+            self.bind("<ButtonRelease-1>", lambda _e: self._draw())
+
+        def _on_enter(self, _event):
+            self._hovering = True
+            self._draw()
+
+        def _on_leave(self, _event):
+            self._hovering = False
+            self._draw()
+
+        def set_selected(self, selected):
+            self.selected = bool(selected)
+            self._draw()
+
+        def set_text(self, text):
+            self.text = text
+            self._draw()
+
+        def set_colors(self, fill, fg=None, hover=None):
+            self.fill = fill
+            if fg is not None:
+                self.fg = fg
+            if hover is not None:
+                self.hover = hover
+            self._draw()
+
+        def _draw(self, pressed=False):
+            self.delete("all")
+            width = max(10, self.winfo_width())
+            height = max(10, self.winfo_height())
+            if self.selected:
+                fill, fg, edge = self.selected_fill, self.selected_fg, ACCENT
+                edge_width = 3
+            else:
+                fill = self.hover if self._hovering else self.fill
+                fg, edge, edge_width = self.fg, self.outline, 1
+            inset = 3 if pressed else 1
+            rounded_rect(self, inset, inset, width - inset, height - inset,
+                         18, fill=fill, outline=edge, width=edge_width)
+            self.create_text(width / 2, height / 2 + (1 if pressed else 0),
+                             text=self.text, fill=fg, font=self.font)
+
+    class PrettySlider(tk.Canvas):
+        """Suwak z grubą ścieżką, kolorowym wypełnieniem i dużą gałką."""
+
+        def __init__(self, parent, variable, minimum, maximum, command,
+                     min_label, max_label):
+            super().__init__(parent, height=48, bg=CARD,
+                             highlightthickness=0, cursor="hand2")
+            self.variable = variable
+            self.minimum = float(minimum)
+            self.maximum = float(maximum)
+            self.command = command
+            self.min_label = min_label
+            self.max_label = max_label
+            self.bind("<Configure>", lambda _e: self._draw())
+            self.bind("<Button-1>", self._on_drag)
+            self.bind("<B1-Motion>", self._on_drag)
+
+        def _geometry(self):
+            width = max(80, self.winfo_width())
+            return 18, width - 18, 20
+
+        def _on_drag(self, event):
+            left, right, _y = self._geometry()
+            ratio = (event.x - left) / max(1, right - left)
+            ratio = max(0.0, min(1.0, ratio))
+            value = self.minimum + ratio * (self.maximum - self.minimum)
+            # Wysokość ustawiamy co cały półton, echo płynnie.
+            if self.maximum - self.minimum > 5:
+                value = round(value)
+            self.variable.set(value)
+            self._draw()
+            self.command()
+
+        def refresh(self):
+            self._draw()
+
+        def _draw(self):
+            self.delete("all")
+            left, right, y = self._geometry()
+            value = max(self.minimum, min(self.maximum, self.variable.get()))
+            ratio = (value - self.minimum) / (self.maximum - self.minimum)
+            knob_x = left + ratio * (right - left)
+            rounded_rect(self, left, y - 6, right, y + 6, 6, fill="#11163a",
+                         outline="")
+            if knob_x > left:
+                rounded_rect(self, left, y - 6, knob_x, y + 6, 6,
+                             fill=GREEN, outline="")
+            self.create_oval(knob_x - 13, y - 13, knob_x + 13, y + 13,
+                             fill="#ffffff", outline=ACCENT, width=3)
+            self.create_oval(knob_x - 4, y - 4, knob_x + 4, y + 4,
+                             fill=GREEN, outline="")
+            self.create_text(left, y + 22, text=self.min_label, fill=MUTED,
+                             font=(FONT, 9), anchor="w")
+            self.create_text(right, y + 22, text=self.max_label, fill=MUTED,
+                             font=(FONT, 9), anchor="e")
+
+    def card(parent, pady=(0, 12)):
+        frame = tk.Frame(parent, bg=CARD, highlightbackground=CARD_EDGE,
+                         highlightthickness=1)
+        frame.pack(fill="x", padx=20, pady=pady)
+        return frame
+
+    # --- Nagłówek z gradientem, ikoną mikrofonu i banana -------------------
+    header = tk.Canvas(root, height=112, bg=BG, highlightthickness=0)
+    header.pack(fill="x")
+
+    def draw_header(_event=None):
+        header.delete("all")
+        width = max(600, header.winfo_width())
+        # Gradient granat -> fiolet.
+        steps = 64
+        for i in range(steps):
+            ratio = i / (steps - 1)
+            r = int(0x13 + (0x35 - 0x13) * ratio)
+            g = int(0x16 + (0x1d - 0x16) * ratio)
+            b = int(0x45 + (0x6b - 0x45) * ratio)
+            x1 = width * i / steps
+            x2 = width * (i + 1) / steps + 1
+            header.create_rectangle(x1, 0, x2, 112, outline="",
+                                    fill=f"#{r:02x}{g:02x}{b:02x}")
+        # Delikatne fale dźwięku po prawej.
+        for i, radius in enumerate((18, 32, 46, 60)):
+            alpha_color = ("#4a4f9e", "#3d428c", "#323778", "#2a2f66")[i]
+            header.create_oval(width - 92 - radius, 56 - radius,
+                               width - 92 + radius, 56 + radius,
+                               outline=alpha_color, width=3)
+        # Zaokrąglony kafelek ikony.
+        rounded_rect(header, 22, 18, 98, 94, 20, fill="#0d1026",
+                     outline=ACCENT, width=2)
+        # Mikrofon.
+        rounded_rect(header, 48, 28, 68, 62, 10, fill="#eef1ff", outline="")
+        for yy in (38, 46, 54):
+            header.create_line(51, yy, 65, yy, fill="#5960a8", width=2)
+        header.create_arc(40, 42, 76, 76, start=180, extent=180,
+                          style="arc", outline=GREEN, width=4)
+        header.create_line(58, 74, 58, 86, fill=GREEN, width=4)
+        header.create_line(46, 87, 70, 87, fill=GREEN, width=4,
+                           capstyle="round")
+        # Banan obok mikrofonu.
+        header.create_arc(58, 48, 96, 96, start=205, extent=125,
+                          style="arc", outline=ACCENT, width=9)
+        header.create_arc(64, 52, 94, 92, start=205, extent=125,
+                          style="arc", outline="#fff3a6", width=3)
+        header.create_line(88, 62, 93, 54, fill="#69d66f", width=4,
+                           capstyle="round")
+        header.create_text(116, 34, text="BananVoice", anchor="w",
+                           fill=FG, font=(FONT, 29, "bold"))
+        header.create_text(118, 72, text="Modulator głosu na żywo  🎙️🍌",
+                           anchor="w", fill=MUTED, font=(FONT, 13))
+        header.create_text(width - 92, 56, text="🎙️", fill=FG,
+                           font=("Segoe UI Emoji", 25))
+
+    header.bind("<Configure>", draw_header)
+
+    # Przewijana treść pod nagłówkiem — nic nie ucina się na mniejszym ekranie.
+    scroll_canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
+    scrollbar = ttk.Scrollbar(root, orient="vertical",
+                              command=scroll_canvas.yview)
+    scroll_canvas.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    scroll_canvas.pack(side="left", fill="both", expand=True)
+    content = tk.Frame(scroll_canvas, bg=BG)
+    content_window = scroll_canvas.create_window((0, 0), window=content,
+                                                 anchor="nw")
+    content.bind("<Configure>", lambda _e: scroll_canvas.configure(
+        scrollregion=scroll_canvas.bbox("all")))
+    scroll_canvas.bind("<Configure>", lambda e: scroll_canvas.itemconfigure(
+        content_window, width=e.width))
+    root.bind_all("<MouseWheel>", lambda e: scroll_canvas.yview_scroll(
+        int(-e.delta / 120), "units"))
+
+    # --- Status i poziom głosu ---------------------------------------------
+    status_card = card(content, pady=(14, 12))
+    status_canvas = tk.Canvas(status_card, height=48, bg=CARD,
+                              highlightthickness=0)
+    status_canvas.pack(fill="x", padx=12, pady=(10, 4))
+    status_state = {"text": "WYŁĄCZONY — wybierz mikrofon i kliknij START",
+                    "on": False}
+
+    def draw_status():
+        status_canvas.delete("all")
+        width = max(200, status_canvas.winfo_width())
+        fill = "#0d3d24" if status_state["on"] else "#451b2c"
+        edge = GREEN if status_state["on"] else "#8a3550"
+        rounded_rect(status_canvas, 1, 3, width - 1, 45, 21, fill=fill,
+                     outline=edge, width=1)
+        status_canvas.create_oval(18, 17, 32, 31,
+                                  fill=GREEN if status_state["on"] else RED,
+                                  outline="")
+        status_canvas.create_text(44, 24, text=status_state["text"],
+                                  anchor="w", fill=FG,
+                                  font=(FONT, 12, "bold"))
+
+    def set_status(text, on=False):
+        status_state["text"] = text
+        status_state["on"] = bool(on)
+        draw_status()
+
+    status_canvas.bind("<Configure>", lambda _e: draw_status())
+    meter = tk.Canvas(status_card, height=22, bg=CARD,
+                      highlightthickness=0)
+    meter.pack(fill="x", padx=12, pady=(0, 10))
+    meter_level = {"value": 0.0}
+
+    def draw_meter():
+        meter.delete("all")
+        width = max(200, meter.winfo_width())
+        rounded_rect(meter, 1, 5, width - 1, 17, 6, fill="#11163a",
+                     outline="")
+        fill_width = int((width - 4) * max(0.0, min(1.0,
+                                                    meter_level["value"])))
+        if fill_width > 8:
+            color = GREEN if meter_level["value"] < 0.82 else ACCENT
+            rounded_rect(meter, 2, 5, 2 + fill_width, 17, 6, fill=color,
+                         outline="")
+
+    meter.bind("<Configure>", lambda _e: draw_meter())
 
     def on_level(level):
         def draw():
-            width = max(1, meter.winfo_width())
-            meter.coords(meter_bar, 0, 0, int(width * level), 16)
+            meter_level["value"] = level
+            draw_meter()
         root.after(0, draw)
 
     def on_error(message):
@@ -521,21 +792,21 @@ def run_gui():
     engine.on_level = on_level
     engine.on_error = on_error
 
-    # Urządzenia
-    dev_frame = tk.Frame(root, bg=panel)
-    dev_frame.pack(fill="x", padx=18, pady=12)
-    tk.Label(dev_frame, text="Mikrofon:", bg=panel, fg=fg,
-             font=("Segoe UI", 11, "bold")).grid(row=0, column=0,
-                                                 sticky="w", padx=10, pady=6)
-    tk.Label(dev_frame, text="Wyjście:", bg=panel, fg=fg,
-             font=("Segoe UI", 11, "bold")).grid(row=1, column=0,
-                                                 sticky="w", padx=10, pady=6)
-    input_box = ttk.Combobox(dev_frame, state="readonly", width=44)
-    output_box = ttk.Combobox(dev_frame, state="readonly", width=44)
-    input_box.grid(row=0, column=1, padx=10, pady=6, sticky="ew")
-    output_box.grid(row=1, column=1, padx=10, pady=6, sticky="ew")
+    # --- Urządzenia ----------------------------------------------------------
+    dev_frame = card(content)
+    tk.Label(dev_frame, text="🎙️  Mikrofon", bg=CARD, fg=FG,
+             font=(FONT, 11, "bold")).grid(row=0, column=0, sticky="w",
+                                           padx=14, pady=(12, 5))
+    tk.Label(dev_frame, text="🔊  Wyjście", bg=CARD, fg=FG,
+             font=(FONT, 11, "bold")).grid(row=1, column=0, sticky="w",
+                                           padx=14, pady=5)
+    input_box = ttk.Combobox(dev_frame, state="readonly", width=42,
+                             style="Dark.TCombobox", font=(FONT, 11))
+    output_box = ttk.Combobox(dev_frame, state="readonly", width=42,
+                              style="Dark.TCombobox", font=(FONT, 11))
+    input_box.grid(row=0, column=1, padx=14, pady=(12, 5), sticky="ew")
+    output_box.grid(row=1, column=1, padx=14, pady=5, sticky="ew")
     dev_frame.columnconfigure(1, weight=1)
-
     inputs, outputs = [], []
 
     def refresh_devices():
@@ -557,85 +828,106 @@ def run_gui():
             if devices:
                 box.current(index)
         if sd is None:
-            status_var.set("Brak biblioteki audio — użyj gotowego exe")
+            set_status("Brak biblioteki audio — użyj gotowego exe")
         elif not inputs:
-            status_var.set("Nie znaleziono mikrofonu — podłącz i odśwież")
+            set_status("Nie znaleziono mikrofonu — podłącz i odśwież")
 
-    tk.Button(dev_frame, text="Odśwież urządzenia", command=refresh_devices,
-              bg="#3a3f7a", fg=fg, relief="flat",
-              font=("Segoe UI", 10)).grid(row=2, column=1, padx=10, pady=8,
-                                          sticky="e")
+    refresh_btn = RoundedButton(dev_frame, "↻  Odśwież urządzenia",
+                                refresh_devices, font_size=10, height=38)
+    refresh_btn.grid(row=2, column=1, padx=14, pady=(4, 12), sticky="e")
+    refresh_btn.configure(width=210)
 
-    # Efekty
-    tk.Label(root, text="Wybierz głos:", bg="#1b1e3a", fg=fg,
-             font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=18)
+    # --- Głosy ---------------------------------------------------------------
+    tk.Label(content, text="Wybierz głos", bg=BG, fg=FG,
+             font=(FONT, 15, "bold")).pack(anchor="w", padx=20)
+    tk.Label(content, text="Kliknij duży przycisk — zmiana jest płynna.",
+             bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w", padx=20,
+                                                     pady=(1, 7))
     effect_var = tk.StringVar(value="normalny")
-    effect_frame = tk.Frame(root, bg="#1b1e3a")
-    effect_frame.pack(fill="x", padx=18, pady=6)
+    effect_frame = tk.Frame(content, bg=BG)
+    effect_frame.pack(fill="x", padx=20, pady=(0, 12))
     effect_buttons = {}
 
     def choose_effect(key):
         effect_var.set(key)
         engine.effect.set_effect(key)
         for name, btn in effect_buttons.items():
-            btn.configure(bg="#37d67a" if name == key else "#3a3f7a",
-                          fg="#10240f" if name == key else fg)
+            btn.set_selected(name == key)
 
     for i, (key, label) in enumerate(EFFECTS):
-        btn = tk.Button(effect_frame, text=label,
-                        command=lambda k=key: choose_effect(k),
-                        bg="#3a3f7a", fg=fg, relief="flat",
-                        font=("Segoe UI", 13, "bold"), padx=10, pady=14)
+        btn = RoundedButton(effect_frame, label,
+                            lambda k=key: choose_effect(k),
+                            font_size=13, height=58)
         btn.grid(row=i // 3, column=i % 3, padx=4, pady=4, sticky="ew")
         effect_buttons[key] = btn
     for col in range(3):
-        effect_frame.columnconfigure(col, weight=1)
+        effect_frame.columnconfigure(col, weight=1, uniform="voices")
     choose_effect("normalny")
 
-    # Suwaki
+    # --- Suwaki --------------------------------------------------------------
+    slider_card = card(content)
     pitch_var = tk.DoubleVar(value=0.0)
     echo_var = tk.DoubleVar(value=0.35)
+    pitch_label = tk.Label(slider_card, text="Wysokość głosu: +0 półtonów",
+                           bg=CARD, fg=FG, font=(FONT, 11, "bold"))
+    pitch_label.pack(anchor="w", padx=16, pady=(12, 0))
+    echo_label = tk.Label(slider_card, text="Echo: 35%", bg=CARD, fg=FG,
+                          font=(FONT, 11, "bold"))
 
-    def on_pitch(_value=None):
+    def on_pitch():
         engine.effect.set_pitch_semitones(pitch_var.get())
         pitch_label.configure(
-            text=f"Wysokość głosu: {pitch_var.get():+.0f} półtonów")
+            text=f"🎚️  Wysokość głosu: {pitch_var.get():+.0f} półtonów")
 
-    def on_echo(_value=None):
+    def on_echo():
         engine.effect.set_echo_amount(echo_var.get())
-        echo_label.configure(text=f"Echo: {int(echo_var.get() * 100)}%")
+        echo_label.configure(text=f"🔁  Echo: {int(echo_var.get() * 100)}%")
 
-    pitch_label = tk.Label(root, text="Wysokość głosu: +0 półtonów",
-                           bg="#1b1e3a", fg=fg, font=("Segoe UI", 11))
-    pitch_label.pack(anchor="w", padx=18, pady=(8, 0))
-    tk.Scale(root, from_=-12, to=12, resolution=1, orient="horizontal",
-             variable=pitch_var, command=on_pitch, bg="#1b1e3a", fg=fg,
-             highlightthickness=0, troughcolor="#3a3f7a").pack(fill="x",
-                                                               padx=18)
-    echo_label = tk.Label(root, text="Echo: 35%", bg="#1b1e3a", fg=fg,
-                          font=("Segoe UI", 11))
-    echo_label.pack(anchor="w", padx=18)
-    tk.Scale(root, from_=0, to=0.85, resolution=0.01, orient="horizontal",
-             variable=echo_var, command=on_echo, bg="#1b1e3a", fg=fg,
-             highlightthickness=0, troughcolor="#3a3f7a").pack(fill="x",
-                                                               padx=18)
+    pitch_slider = PrettySlider(slider_card, pitch_var, -12, 12, on_pitch,
+                                "niżej  −12", "+12  wyżej")
+    pitch_slider.pack(fill="x", padx=10)
+    echo_label.pack(anchor="w", padx=16, pady=(2, 0))
+    echo_slider = PrettySlider(slider_card, echo_var, 0, 0.85, on_echo,
+                               "bez echa", "dużo echa")
+    echo_slider.pack(fill="x", padx=10, pady=(0, 8))
 
+    # Przełącznik odsłuchu.
     monitor_var = tk.BooleanVar(value=True)
-    tk.Checkbutton(
-        root, text="Słyszę siebie w słuchawkach (odsłuch)",
-        variable=monitor_var, bg="#1b1e3a", fg=fg, selectcolor="#3a3f7a",
-        activebackground="#1b1e3a", activeforeground=fg,
-        font=("Segoe UI", 11)).pack(anchor="w", padx=18, pady=6)
+    monitor_row = tk.Frame(slider_card, bg=CARD)
+    monitor_row.pack(fill="x", padx=16, pady=(0, 12))
+    monitor_switch = tk.Canvas(monitor_row, width=58, height=32, bg=CARD,
+                               highlightthickness=0, cursor="hand2")
+    monitor_switch.pack(side="left")
 
-    # Start / stop / nagrywanie
-    buttons = tk.Frame(root, bg="#1b1e3a")
-    buttons.pack(fill="x", padx=18, pady=8)
-    start_btn = tk.Button(buttons, text="▶ START", bg="#37d67a",
-                          fg="#10240f", relief="flat",
-                          font=("Segoe UI", 15, "bold"), padx=22, pady=10)
-    record_btn = tk.Button(buttons, text="● Nagrywaj WAV", bg="#3a3f7a",
-                           fg=fg, relief="flat",
-                           font=("Segoe UI", 12, "bold"), padx=16, pady=10)
+    def draw_monitor():
+        monitor_switch.delete("all")
+        on = bool(monitor_var.get())
+        rounded_rect(monitor_switch, 1, 3, 57, 29, 13,
+                     fill=GREEN if on else "#11163a", outline=CARD_EDGE)
+        knob_x = 42 if on else 16
+        monitor_switch.create_oval(knob_x - 11, 5, knob_x + 11, 27,
+                                   fill="#ffffff", outline="")
+
+    def toggle_monitor(_event=None):
+        monitor_var.set(not monitor_var.get())
+        draw_monitor()
+
+    monitor_switch.bind("<Button-1>", toggle_monitor)
+    monitor_text = tk.Label(
+        monitor_row, text="  Słyszę siebie w słuchawkach (odsłuch)",
+        bg=CARD, fg=FG, font=(FONT, 11), cursor="hand2")
+    monitor_text.pack(side="left")
+    monitor_text.bind("<Button-1>", toggle_monitor)
+    draw_monitor()
+
+    # --- START / nagrywanie --------------------------------------------------
+    buttons = tk.Frame(content, bg=BG)
+    buttons.pack(fill="x", padx=20, pady=(0, 12))
+    start_btn = RoundedButton(buttons, "▶   START", lambda: None,
+                              fill=GREEN, hover="#54ef9f", fg=GREEN_DARK,
+                              font_size=18, height=66, outline=ACCENT)
+    record_btn = RoundedButton(buttons, "●  Nagrywaj WAV", lambda: None,
+                               font_size=12, height=66)
     start_btn.pack(side="left", expand=True, fill="x", padx=(0, 6))
     record_btn.pack(side="left", expand=True, fill="x", padx=(6, 0))
 
@@ -650,10 +942,11 @@ def run_gui():
             if engine.recording:
                 toggle_record()
             engine.stop()
-            start_btn.configure(text="▶ START", bg="#37d67a")
-            status.configure(bg="#5a1f2e")
-            status_var.set("WYŁĄCZONY")
-            meter.coords(meter_bar, 0, 0, 0, 16)
+            start_btn.set_text("▶   START")
+            start_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
+            set_status("WYŁĄCZONY")
+            meter_level["value"] = 0.0
+            draw_meter()
             return
         input_dev = selected_device(input_box, inputs)
         output_dev = selected_device(output_box, outputs)
@@ -677,13 +970,13 @@ def run_gui():
                 "CABLE Input, upewnij się, że VB-CABLE jest zainstalowany "
                 "i zrestartuj komputer po instalacji.")
             return
-        start_btn.configure(text="■ STOP", bg="#ff5a5a")
-        status.configure(bg="#14532d")
+        start_btn.set_text("■   STOP")
+        start_btn.set_colors(RED, "#ffffff", "#ff7b8b")
         out_name = output_box.get()
         if "CABLE" in out_name.upper():
-            status_var.set("WŁĄCZONY — głos idzie do wirtualnego kabla")
+            set_status("WŁĄCZONY — głos idzie do wirtualnego kabla", on=True)
         else:
-            status_var.set("WŁĄCZONY — mów do mikrofonu 🎙️")
+            set_status("WŁĄCZONY — mów do mikrofonu 🎙️", on=True)
 
     def toggle_record():
         if engine.recording:
@@ -695,7 +988,8 @@ def run_gui():
             if not path:
                 return
             seconds = engine.stop_recording(path)
-            record_btn.configure(text="● Nagrywaj WAV", bg="#3a3f7a")
+            record_btn.set_text("●  Nagrywaj WAV")
+            record_btn.set_colors(BUTTON, FG, BUTTON_HOVER)
             messagebox.showinfo(
                 APP_NAME, f"Zapisano nagranie ({seconds:.1f} s):\n{path}")
             return
@@ -704,27 +998,31 @@ def run_gui():
                 APP_NAME, "Najpierw kliknij START, potem nagrywaj.")
             return
         engine.start_recording()
-        record_btn.configure(text="■ Zatrzymaj nagrywanie", bg="#ff5a5a")
+        record_btn.set_text("■  Zatrzymaj nagrywanie")
+        record_btn.set_colors(RED, "#ffffff", "#ff7b8b")
 
-    start_btn.configure(command=toggle_start)
-    record_btn.configure(command=toggle_record)
+    start_btn.command = toggle_start
+    record_btn.command = toggle_record
 
-    # Instrukcja Discord / gry
+    # --- Instrukcja Discord / gry --------------------------------------------
+    info_frame = card(content, pady=(0, 14))
+    tk.Label(info_frame, text="🎧  Discord i gry — VB-CABLE", bg=CARD,
+             fg=ACCENT, font=(FONT, 11, "bold")).pack(anchor="w", padx=14,
+                                                      pady=(10, 3))
     info = (
-        "Do Discorda i gier potrzebny jest darmowy wirtualny kabel VB-CABLE:\n"
-        "1. Zainstaluj VB-CABLE ze strony vb-audio.com/Cable i zrestartuj komputer.\n"
+        "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.\n"
         "2. W BananVoice jako Wyjście wybierz „CABLE Input” i kliknij START.\n"
-        "3. W Discordzie: Ustawienia → Głos i wideo → Urządzenie wejściowe "
-        "wybierz „CABLE Output”.\n"
-        "4. Używaj słuchawek, żeby mikrofon nie łapał głośników (echo/sprzężenie)."
+        "3. W Discordzie jako mikrofon wybierz „CABLE Output”.\n"
+        "Używaj słuchawek, żeby nie było sprzężenia."
     )
-    tk.Label(root, text=info, bg=panel, fg="#e8eaff", justify="left",
-             font=("Segoe UI", 10), padx=12, pady=10,
-             wraplength=500).pack(fill="x", padx=18, pady=8)
-    tk.Button(root, text="Pobierz VB-CABLE (vb-audio.com/Cable)",
-              command=lambda: webbrowser.open("https://vb-audio.com/Cable/"),
-              bg="#3a3f7a", fg=fg, relief="flat",
-              font=("Segoe UI", 10)).pack(pady=(0, 14))
+    tk.Label(info_frame, text=info, bg=CARD, fg="#e8eaff", justify="left",
+             font=(FONT, 10), wraplength=560).pack(anchor="w", padx=14)
+    cable_btn = RoundedButton(
+        info_frame, "Pobierz VB-CABLE  ↗",
+        lambda: webbrowser.open("https://vb-audio.com/Cable/"),
+        font_size=10, height=38)
+    cable_btn.pack(anchor="e", padx=14, pady=(7, 12))
+    cable_btn.configure(width=220)
 
     def on_close():
         engine.stop()
@@ -734,6 +1032,8 @@ def run_gui():
     refresh_devices()
     on_pitch()
     on_echo()
+    root.after(50, lambda: (draw_header(), draw_status(), draw_meter(),
+                            pitch_slider.refresh(), echo_slider.refresh()))
     root.mainloop()
     return 0
 
