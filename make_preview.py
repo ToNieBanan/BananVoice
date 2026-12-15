@@ -3,7 +3,8 @@
 from PIL import Image, ImageDraw, ImageFont
 
 S = 2  # skala renderowania względem okna 640x920
-W, H = 640 * S, 1174 * S
+DY = 110  # miejsce na duży baner routingu na Discord
+W, H = 640 * S, (1174 + DY + 36) * S
 BG = "#0d1026"
 CARD = "#1d2147"
 EDGE = "#343a75"
@@ -122,31 +123,51 @@ def main():
     rounded(draw, (32, 176, 608, 218), 21, fill="#451b2c",
             outline="#8a3550", width=S)
     draw.ellipse(box(50, 190, 64, 204), fill="#ff5a6e")
-    draw.text(xy(76, 186), "WYŁĄCZONY — wybierz mikrofon i kliknij START",
+    draw.text(xy(76, 186), "WYŁĄCZONY — Hacker; WYJŚCIE NA DISCORD: CABLE Input",
               font=font(12, True), fill=FG)
     rounded(draw, (32, 228, 608, 240), 6, fill="#11163a")
     rounded(draw, (32, 228, 190, 240), 6, fill=GREEN)
 
+    # Duży status routingu na Discord.
+    rounded(draw, (20, 264, 620, 344), 18, fill="#0d3d24",
+            outline=GREEN, width=S)
+    draw.text(xy(34, 276), "✓ WYJŚCIE NA DISCORD: CABLE Input",
+              font=font(14, True), fill=GREEN)
+    draw.text(xy(34, 304), "Gotowe. START wyśle zmieniony głos tylko do kabla.",
+              font=font(10), fill="#e8eaff")
+    draw.text(xy(34, 322), "Nie słyszysz siebie. W Discordzie mikrofon: CABLE Output.",
+              font=font(10), fill="#e8eaff")
+    rounded(draw, (404, 278, 606, 330), 16, fill=ACCENT, outline=EDGE,
+            width=S)
+    centered(draw, img, 505, 294, "Pobierz / zainstaluj VB-CABLE",
+             font(9, True), fill="#3a2d00")
+
     # Urządzenia.
-    card(draw, 264, 382)
-    img.alpha_composite(emoji_image("🎙️", 20), xy(34, 280))
-    img.alpha_composite(emoji_image("🔊", 20), xy(34, 324))
-    draw.text(xy(58, 282), "Mikrofon", font=font(11, True), fill=FG)
-    draw.text(xy(58, 326), "Wyjście", font=font(11, True), fill=FG)
-    for y, value in [(274, "Mikrofon (Realtek Audio)"),
-                     (318, "CABLE Input (VB-Audio Virtual Cable)")]:
-        rounded(draw, (150, y, 606, y + 34), 9, fill="#12163a",
+    card(draw, 264 + DY, 382 + DY)
+    img.alpha_composite(emoji_image("🎙️", 20), xy(34, 280 + DY))
+    img.alpha_composite(emoji_image("🔊", 20), xy(34, 324 + DY))
+    draw.text(xy(58, 282 + DY), "Mikrofon", font=font(11, True), fill=FG)
+    draw.text(xy(58, 326 + DY), "Wyjście Discord", font=font(11, True), fill=FG)
+    for y, value in [(274 + DY, "Mikrofon (Realtek Audio)"),
+                     (318 + DY, "CABLE Input (VB-Audio Virtual Cable)")]:
+        rounded(draw, (184, y, 606, y + 34), 9, fill="#12163a",
                 outline=EDGE, width=S)
-        draw.text(xy(162, y + 8), value, font=font(11), fill=FG)
+        draw.text(xy(196, y + 8), value, font=font(11), fill=FG)
         draw.polygon([xy(582, y + 13), xy(594, y + 13), xy(588, y + 21)],
                      fill=ACCENT)
-    rounded(draw, (396, 356, 606, 394 - 18), 12, fill=BUTTON,
+    draw.text(xy(184, 354 + DY),
+              "START sam ustawi CABLE Input.",
+              font=font(8), fill=MUTED)
+    draw.text(xy(184, 368 + DY),
+              "Głośniki tylko do TESTU.",
+              font=font(8), fill=MUTED)
+    rounded(draw, (430, 350 + DY, 606, 378 + DY), 12, fill=BUTTON,
             outline=EDGE, width=S)
-    centered(draw, img, 501, 360, "↻  Odśwież urządzenia", font(10, True))
+    centered(draw, img, 518, 356 + DY, "↻  Odśwież urządzenia", font(9, True))
 
     # Głosy.
-    draw.text(xy(20, 396), "Wybierz głos", font=font(15, True), fill=FG)
-    draw.text(xy(20, 420), "Kliknij duży przycisk — zmiana jest płynna.",
+    draw.text(xy(20, 396 + DY), "Wybierz głos", font=font(15, True), fill=FG)
+    draw.text(xy(20, 420 + DY), "Kliknij duży przycisk — zmiana jest płynna.",
               font=font(10), fill=MUTED)
     voices = [
         ("🕶️", "Hacker"), ("👶", "Dziecko"), ("🔊", "Bardzo niski"),
@@ -154,7 +175,7 @@ def main():
         ("🐿️", "Wiewiórka"), ("📻", "Radio"), ("👽", "Kosmita"),
         ("🙂", "Normalny"),
     ]
-    left, top, gap = 20, 444, 8
+    left, top, gap = 20, 444 + DY, 8
     btn_w = (600 - 2 * gap) / 3
     btn_h = 58
     for i, (emoji, label) in enumerate(voices):
@@ -170,46 +191,49 @@ def main():
                  emoji_size=24, gap=6)
 
     # Suwaki.
-    card(draw, 714, 858)
-    draw.text(xy(62, 728), "Wysokość głosu: +0 półtonów",
+    card(draw, 714 + DY, 858 + DY)
+    draw.text(xy(62, 728 + DY), "Wysokość głosu: +0 półtonów",
               font=font(11, True), fill=FG)
-    img.alpha_composite(emoji_image("🎚️", 20), xy(36, 726))
-    slider(draw, 756, 0.5, "niżej  −12", "+12  wyżej")
-    draw.text(xy(62, 790), "Echo: 35%", font=font(11, True), fill=FG)
-    img.alpha_composite(emoji_image("🔁", 20), xy(36, 788))
-    slider(draw, 818, 0.41, "bez echa", "dużo echa")
+    img.alpha_composite(emoji_image("🎚️", 20), xy(36, 726 + DY))
+    slider(draw, 756 + DY, 0.5, "niżej  −12", "+12  wyżej")
+    draw.text(xy(62, 790 + DY), "Echo: 35%", font=font(11, True), fill=FG)
+    img.alpha_composite(emoji_image("🔁", 20), xy(36, 788 + DY))
+    slider(draw, 818 + DY, 0.41, "bez echa", "dużo echa")
     # START i nagrywanie.
-    rounded(draw, (20, 870, 314, 936), 20, fill=GREEN, outline=ACCENT,
+    rounded(draw, (20, 870 + DY, 314, 936 + DY), 20, fill=GREEN, outline=ACCENT,
             width=2 * S)
-    centered(draw, img, 167, 888, "▶   START", font(18, True),
+    centered(draw, img, 167, 888 + DY, "▶   START", font(18, True),
              fill=DARK_TEXT)
-    rounded(draw, (326, 870, 620, 936), 20, fill=BUTTON, outline=EDGE,
+    rounded(draw, (326, 870 + DY, 620, 936 + DY), 20, fill=BUTTON, outline=EDGE,
              width=S)
-    centered(draw, img, 473, 891, "●  Nagrywaj WAV", font(12, True))
+    centered(draw, img, 473, 891 + DY, "●  Nagrywaj WAV", font(12, True))
 
     # TEST GŁOSU.
-    rounded(draw, (20, 948, 620, 1006), 20, fill=ACCENT, outline=EDGE,
+    rounded(draw, (20, 948 + DY, 620, 1006 + DY), 20, fill=ACCENT, outline=EDGE,
             width=S)
-    centered(draw, img, 320, 965, "TESTUJ GŁOS — mów, a usłyszysz siebie",
+    centered(draw, img, 320, 965 + DY, "TESTUJ GŁOS — mów, a usłyszysz siebie",
              font(13, True), fill="#3a2d00", emoji="🎧", emoji_size=24)
 
     # Instrukcja VB-CABLE.
-    card(draw, 1026, 1158)
-    img.alpha_composite(emoji_image("🎧", 20), xy(34, 1038))
-    draw.text(xy(60, 1040), "Discord i gry — VB-CABLE",
+    card(draw, 1026 + DY, 1194 + DY)
+    img.alpha_composite(emoji_image("🎧", 20), xy(34, 1038 + DY))
+    draw.text(xy(60, 1040 + DY), "Discord i gry — VB-CABLE",
               font=font(11, True), fill=ACCENT)
     info = [
-        "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.",
-        "2. W BananVoice jako Wyjście wybierz „CABLE Input” i kliknij START.",
-        "3. W Discordzie jako mikrofon wybierz „CABLE Output”.",
-        "Używaj słuchawek, żeby nie było sprzężenia.",
+        "1. Zainstaluj VB-CABLE i zrestartuj komputer.",
+        "2. BananVoice sam ustawi Wyjście = CABLE Input. Nie słyszysz siebie.",
+        "3. Discord: Głos i wideo → Mikrofon = CABLE Output.",
+        "4. Wyłącz Krisp i anulowanie echa, jeśli efekt jest słaby.",
+        "5. Nie wybieraj w Discordzie mikrofonu Realtek.",
     ]
     for i, line in enumerate(info):
-        draw.text(xy(34, 1066 + i * 17), line, font=font(10),
+        draw.text(xy(34, 1066 + DY + i * 17), line, font=font(10),
                   fill="#e8eaff")
-    rounded(draw, (386, 1134 - 16, 606, 1152), 12, fill=BUTTON,
+    rounded(draw, (330, 1150 + DY, 606, 1184 + DY), 12, fill=ACCENT,
             outline=EDGE, width=S)
-    centered(draw, img, 496, 1126, "Pobierz VB-CABLE  ↗", font(10, True))
+    centered(draw, img, 468, 1158 + DY,
+             "⬇  Pobierz / zainstaluj VB-CABLE  ↗", font(10, True),
+             fill="#3a2d00")
 
     img.convert("RGB").save("podglad-gui.png", optimize=True)
     print("podglad-gui.png", img.size)

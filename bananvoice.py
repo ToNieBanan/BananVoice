@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """BananVoice — modulator głosu na żywo (Windows exe).
 
-Wybierasz mikrofon i wyjście, klikasz START i mówisz, a głos wychodzi
-wybranym głosem: hacker, dziecko, bardzo niski, wysoki, robot, demon,
-wiewiórka, radio, kosmita albo normalny. Echo ustawiasz suwakiem.
+Wybierasz mikrofon i głos, klikasz START i mówisz, a zmieniony głos
+wychodzi wybranym głosem: hacker, dziecko, bardzo niski, wysoki,
+robot, demon, wiewiórka, radio, kosmita albo normalny. Echo ustawiasz
+suwakiem.
 
-Do Discorda i gier potrzebny jest wirtualny kabel VB-CABLE:
-w BananVoice jako wyjście wybierz „CABLE Input”, a w Discordzie jako
-mikrofon wybierz „CABLE Output”. Bez kabla głos słychać tylko
-w słuchawkach/głośnikach wybranych jako wyjście.
+Do Discorda i gier potrzebny jest wirtualny kabel VB-CABLE. BananVoice
+sam wykrywa „CABLE Input” i przy START ustawia je jako jedyne wyjście
+na żywo, więc nie słyszysz siebie na głośnikach. W Discordzie jako
+mikrofon trzeba wybrać „CABLE Output”. Bez kabla START jest blokowany,
+bo inaczej Discord dalej słyszałby normalny mikrofon.
 
 Uruchomienie:  python bananvoice.py
 Self-test DSP: python bananvoice.py --self-test   (bez mikrofonu)
@@ -31,6 +33,20 @@ SAMPLE_RATE = 44100
 BLOCK = 512  # mały blok = płynnie, bez zacinania
 TEST_SECONDS = 4.0  # ile sekund nagrywa TEST GŁOSU
 TEST_DELAY = 1.5    # pauza przed odtworzeniem testu (1-2 s)
+VB_CABLE_URL = "https://vb-audio.com/Cable/"
+DISCORD_SETUP_TEXT = (
+    "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.\n"
+    "2. Otwórz BananVoice i kliknij „Odśwież urządzenia”. Przy START "
+    "aplikacja sama ustawi Wyjście = CABLE Input.\n"
+    "3. W Discordzie otwórz: Ustawienia użytkownika → Głos i wideo → "
+    "Urządzenie wejściowe (mikrofon) i wybierz CABLE Output.\n"
+    "4. Nie wybieraj w Discordzie mikrofonu Realtek — wtedy kolega "
+    "usłyszy Twój normalny głos.\n"
+    "5. Jeśli efekt jest słaby albo znika, wyłącz w Discordzie "
+    "redukcję szumów Krisp oraz anulowanie echa.\n"
+    "6. W BananVoice kliknij START. Zmieniony głos idzie tylko do "
+    "kabla, więc nie słyszysz siebie na głośnikach."
+)
 
 EFFECTS = [
     ("hacker", "🕶️ Hacker"),
@@ -460,6 +476,107 @@ def default_devices(sd=None):
         return None, None
 
 
+def _normalized_device_name(name):
+    """Nazwa urządzenia do porównań, bez znaczenia wielkości liter."""
+    return " ".join(str(name or "").lower().replace("_", " ").split())
+
+
+def is_cable_input_name(name):
+    """Czy to wyjście VB-CABLE, na które BananVoice ma wysyłać głos?"""
+    normalized = _normalized_device_name(name)
+    return any(marker in normalized for marker in (
+        "cable input", "cable-a input", "cable-b input",
+        "cable-c input", "cable-d input"))
+
+
+def is_cable_output_name(name):
+    """Czy to wirtualny mikrofon VB-CABLE (nieprawdziwy mikrofon)?"""
+    normalized = _normalized_device_name(name)
+    return any(marker in normalized for marker in (
+        "cable output", "cable-a output", "cable-b output",
+        "cable-c output", "cable-d output"))
+
+
+def is_speaker_output_name(name):
+    """Czy wyjście wygląda na głośniki/słuchawki, a nie wirtualny kabel?"""
+    if is_cable_input_name(name):
+        return False
+    normalized = _normalized_device_name(name)
+    return any(marker in normalized for marker in (
+        "speaker", "speakers", "headphone", "headphones", "głośnik",
+        "glosnik", "słuchawk", "sluchawk", "realtek", "hdmi",
+        "display audio", "monitor audio"))
+
+
+def _cable_input_score(name):
+    """Kolejność prób CABLE Input: dokładna nazwa i stabilny host API."""
+    normalized = _normalized_device_name(name)
+    if normalized.startswith("cable input"):
+        variant = 0
+    elif "cable input" in normalized:
+        variant = 1
+    else:
+        variant = 2  # CABLE-A/B/C/D Input
+    if "wasapi" in normalized:
+        host = 0
+    elif "directsound" in normalized:
+        host = 1
+    elif "mme" in normalized:
+        host = 2
+    elif "wdm-ks" in normalized:
+        host = 3
+    else:
+        host = 4
+    return variant, host, normalized
+
+
+def cable_input_candidates(outputs):
+    """Wszystkie warianty CABLE Input z listy wyjść, najlepszy pierwszy."""
+    candidates = [(dev_id, name) for dev_id, name in (outputs or [])
+                  if is_cable_input_name(name)]
+    return sorted(candidates, key=lambda item: _cable_input_score(item[1]))
+
+
+def find_cable_input(outputs):
+    """Najlepsze CABLE Input albo None, gdy VB-CABLE nie jest zainstalowany."""
+    candidates = cable_input_candidates(outputs)
+    return candidates[0] if candidates else None
+
+
+def choose_test_output(outputs, default_id=None):
+    """Wyjście tylko do TESTU GŁOSU: słuchawki/głośniki, nigdy kabel.
+
+    Na żywo głos idzie wyłącznie do CABLE Input. Test jest jedynym
+    miejscem, w którym Mateusz ma usłyszeć siebie po pauzie, więc
+    odtwarzamy go na prawdziwym wyjściu, a nie do Discorda.
+    """
+    real_outputs = [(dev_id, name) for dev_id, name in (outputs or [])
+                    if not is_cable_input_name(name)]
+    if not real_outputs:
+        return None
+    for dev_id, name in real_outputs:
+        if dev_id == default_id:
+            return dev_id, name
+    for marker in ("headphone", "słuchawk", "sluchawk", "speaker",
+                   "głośnik", "glosnik"):
+        for dev_id, name in real_outputs:
+            if marker in _normalized_device_name(name):
+                return dev_id, name
+    return real_outputs[0]
+
+
+def discord_routing_status(outputs, selected_name=""):
+    """Krótki status routingu pokazywany zawsze w GUI."""
+    if find_cable_input(outputs) is None:
+        return "BRAK KABLA — zainstaluj VB-CABLE"
+    if selected_name and not is_cable_input_name(selected_name):
+        if is_speaker_output_name(selected_name):
+            return ("WYJŚCIE NA DISCORD: CABLE Input "
+                    "(START przełączy z głośników)")
+        return "WYJŚCIE NA DISCORD: CABLE Input (START ustawi sam)"
+    return "WYJŚCIE NA DISCORD: CABLE Input"
+
+
 def candidate_sample_rates(sd, input_device, output_device):
     """Częstotliwości do prób: domyślne urządzeń, potem typowe Windows."""
     rates = []
@@ -583,6 +700,19 @@ class AudioEngine:
         self._recorded = []
         self.sample_rate = SAMPLE_RATE
         self.last_attempts = []
+        self.active_input_device = None
+        self.active_output_device = None
+        self.active_output_name = ""
+
+    @staticmethod
+    def _notify(on_status, text):
+        """Status GUI nigdy nie może ubić wątku audio/START."""
+        if on_status is None:
+            return
+        try:
+            on_status(text)
+        except Exception as exc:
+            log_error("Nie udało się odświeżyć statusu GUI", exc)
 
     def _set_sample_rate(self, sample_rate):
         sample_rate = int(sample_rate)
@@ -645,7 +775,9 @@ class AudioEngine:
             raise
         return stream
 
-    def start(self, input_device, output_device, on_status=None, sd=None):
+    def start(self, input_device, output_device, on_status=None, sd=None,
+              output_name="", output_candidates=None, require_cable=False,
+              allow_input_fallback=True):
         if sd is None:
             sd = load_sounddevice()
         if sd is None:
@@ -657,27 +789,67 @@ class AudioEngine:
         self._callback_error_seen = False
         attempts = []
         errors = []
-        # Wybrane urządzenia, potem domyślne Windows jako fallback.
-        device_pairs = [(input_device, output_device)]
-        if output_device is not None:
-            device_pairs.append((input_device, None))
-        if input_device is not None:
-            device_pairs.append((None, output_device))
-        device_pairs.append((None, None))
 
-        for in_dev, out_dev in device_pairs:
+        # Kandydaci wyjścia: najpierw wybrane, potem pozostałe warianty
+        # tego samego CABLE Input (WASAPI/MME itd.). W trybie Discorda
+        # każdy kandydat MUSI być kablem — nigdy głośnikami ani
+        # domyślnym wyjściem Windows, bo wtedy Mateusz słyszałby siebie,
+        # a Discord dalej brałby normalny mikrofon.
+        candidates = []
+        seen = set()
+        raw_candidates = [(output_device, output_name)]
+        raw_candidates.extend(output_candidates or [])
+        for dev_id, name in raw_candidates:
+            key = (dev_id, str(name or ""))
+            if key not in seen:
+                seen.add(key)
+                candidates.append((dev_id, str(name or "")))
+        if require_cable:
+            invalid = [(dev_id, name) for dev_id, name in candidates
+                       if not is_cable_input_name(name)]
+            if invalid or not candidates:
+                message = (
+                    "BRAK KABLA — nie uruchamiam głosu na głośnikach.\n\n"
+                    "Discord usłyszałby Twój normalny głos, a Ty słyszałbyś "
+                    "siebie. Zainstaluj VB-CABLE, zrestartuj komputer, "
+                    "kliknij „Odśwież urządzenia” i START jeszcze raz.\n\n"
+                    + DISCORD_SETUP_TEXT)
+                log_error("START zablokowany: brak CABLE Input",
+                          details=f"Kandydaci wyjścia: {candidates}")
+                raise AudioStartError(message)
+            device_pairs = [(input_device, dev_id, name)
+                            for dev_id, name in candidates]
+            if allow_input_fallback and input_device is not None:
+                device_pairs.extend(
+                    (None, dev_id, name) for dev_id, name in candidates)
+        else:
+            # Tryb zgodności dla self-testu/starego użycia. GUI zawsze
+            # wywołuje START z require_cable=True.
+            device_pairs = [(input_device, output_device, output_name)]
+            if output_device is not None:
+                device_pairs.append((input_device, None, "domyślne wyjście"))
+            if input_device is not None:
+                device_pairs.append((None, output_device, output_name))
+            device_pairs.append((None, None, "domyślne wyjście"))
+
+        for in_dev, out_dev, out_name in device_pairs:
             rates = candidate_sample_rates(sd, in_dev, out_dev)
             channel_pairs = candidate_channels(sd, in_dev, out_dev)
             for sample_rate in rates:
                 for channels in channel_pairs:
                     for dtype in ("float32", "int16"):
-                        label = (f"wejście={in_dev}, wyjście={out_dev}, "
-                                 f"{sample_rate} Hz, kanały={channels}, "
-                                 f"format={dtype}")
+                        label = (f"wejście={in_dev}, wyjście={out_dev} "
+                                 f"({out_name}), {sample_rate} Hz, "
+                                 f"kanały={channels}, format={dtype}")
                         attempts.append(label)
                         if on_status is not None:
-                            on_status(
-                                f"⏳ URUCHAMIAM… próbuję {sample_rate} Hz")
+                            if require_cable:
+                                self._notify(on_status, 
+                                    "⏳ URUCHAMIAM… WYJŚCIE NA DISCORD: "
+                                    f"CABLE Input, próbuję {sample_rate} Hz")
+                            else:
+                                self._notify(on_status, 
+                                    f"⏳ URUCHAMIAM… próbuję {sample_rate} Hz")
                         # Szybkie sprawdzenie ustawień, jeśli dostępne.
                         try:
                             if hasattr(sd, "check_input_settings"):
@@ -701,6 +873,9 @@ class AudioEngine:
                             self.stream = None
                             continue
                         self.running = True
+                        self.active_input_device = in_dev
+                        self.active_output_device = out_dev
+                        self.active_output_name = out_name
                         self.last_attempts = attempts
                         log_error(
                             "START audio OK",
@@ -708,11 +883,19 @@ class AudioEngine:
                                      f"Prób przed sukcesem: "
                                      f"{len(attempts) - 1}"))
                         if on_status is not None:
-                            on_status(
-                                f"✅ Audio działa: {sample_rate} Hz")
+                            if require_cable:
+                                self._notify(on_status, 
+                                    "✅ WYJŚCIE NA DISCORD: CABLE Input "
+                                    f"({sample_rate} Hz)")
+                            else:
+                                self._notify(on_status, 
+                                    f"✅ Audio działa: {sample_rate} Hz")
                         return label
         self.running = False
         self.stream = None
+        self.active_input_device = None
+        self.active_output_device = None
+        self.active_output_name = ""
         self.last_attempts = attempts
         details = "\n".join(errors[-30:]) or "Brak szczegółów."
         exc = RuntimeError(
@@ -721,13 +904,21 @@ class AudioEngine:
         log_error("START audio nie zadziałał po wszystkich próbach", exc,
                   details=f"Próby ({len(attempts)}):\n" +
                   "\n".join(attempts))
-        raise AudioStartError(friendly_audio_error(exc, "uruchomić audio"))
+        message = friendly_audio_error(exc, "uruchomić audio")
+        if require_cable:
+            message += (
+                "\n\nNie przełączyłem głosu na głośniki, żebyś nie "
+                "słyszał siebie i żeby Discord nie wziął normalnego "
+                "mikrofonu. Sprawdź CABLE Input i ustawienia Discorda:\n"
+                + DISCORD_SETUP_TEXT)
+        raise AudioStartError(message)
 
-    def _record_once(self, sd, input_device, on_status=None):
+    def _record_once(self, sd, input_device, on_status=None,
+                     allow_device_fallback=True):
         """Nagrywa test, próbując częstotliwości/kanałów/formatów."""
         errors = []
         device_options = [input_device]
-        if input_device is not None:
+        if allow_device_fallback and input_device is not None:
             device_options.append(None)
         for in_dev in device_options:
             for sample_rate in candidate_sample_rates(sd, in_dev, None):
@@ -735,10 +926,10 @@ class AudioEngine:
                     "max_input_channels", 2) or 2)
                 for channels in [c for c in (1, 2) if c <= max_in] or [1]:
                     for dtype in ("float32", "int16"):
-                        if on_status is not None:
-                            on_status(
-                                "🎙️ TEST: mów do mikrofonu przez "
-                                f"kilka sekund ({sample_rate} Hz)")
+                        self._notify(
+                            on_status,
+                            "🎙️ TEST: mów do mikrofonu przez "
+                            f"kilka sekund ({sample_rate} Hz)")
                         try:
                             if hasattr(sd, "check_input_settings"):
                                 sd.check_input_settings(
@@ -767,11 +958,11 @@ class AudioEngine:
             exc, "nagrać głosu z mikrofonu"))
 
     def _play_once(self, sd, processed, sample_rate, output_device,
-                   on_status=None):
-        """Odtwarza test, próbując kanałów/formatów i wyjścia domyślnego."""
+                   on_status=None, allow_device_fallback=True):
+        """Odtwarza test na słuchawkach, próbując kanałów i formatów."""
         errors = []
         device_options = [output_device]
-        if output_device is not None:
+        if allow_device_fallback and output_device is not None:
             device_options.append(None)
         for out_dev in device_options:
             max_out = int(_device_info(sd, out_dev).get(
@@ -818,8 +1009,17 @@ class AudioEngine:
             exc, "odtworzyć testu głosu w słuchawkach"))
 
     def test_voice(self, input_device, output_device, on_status=None,
-                   sd=None):
-        """Nagrywa kilka sekund, przetwarza głosem i odtwarza po pauzie."""
+                   sd=None, output_name="", allow_device_fallback=True):
+        """Nagrywa kilka sekund, przetwarza głosem i odtwarza po pauzie.
+
+        Odtwarzanie testu celowo idzie na słuchawki/głośniki, nigdy do
+        CABLE Input — inaczej Mateusz nie usłyszałby testu, a kolega
+        na Discordzie usłyszałby nagranie.
+        """
+        if is_cable_input_name(output_name):
+            raise AudioStartError(
+                "TEST GŁOSU nie może iść do CABLE Input, bo wtedy Ty go "
+                "nie usłyszysz. Podłącz słuchawki i spróbuj jeszcze raz.")
         if sd is None:
             sd = load_sounddevice()
         if sd is None:
@@ -827,24 +1027,22 @@ class AudioEngine:
             log_error("TEST GŁOSU bez biblioteki sounddevice", exc)
             raise AudioStartError(friendly_audio_error(
                 exc, "przetestować głosu — użyj gotowego BananVoice.exe"))
-        if on_status is not None:
-            on_status("🎙️ TEST: mów do mikrofonu przez kilka sekund")
+        self._notify(on_status, "🎙️ TEST: mów do mikrofonu przez kilka sekund")
         recorded, sample_rate = self._record_once(
-            sd, input_device, on_status=on_status)
+            sd, input_device, on_status=on_status,
+            allow_device_fallback=allow_device_fallback)
         self._set_sample_rate(sample_rate)
-        if on_status is not None:
-            on_status("⏳ Zmieniam głos… zaraz usłyszysz siebie")
+        self._notify(on_status, "⏳ Zmieniam głos… zaraz usłyszysz siebie")
         processed = process_test_voice(
             recorded, self.effect.effect,
             self.effect.pitch_semitones, self.effect.echo_amount,
             sample_rate)
         time.sleep(TEST_DELAY)
-        if on_status is not None:
-            on_status("🔊 Słuchaj — to Twój zmieniony głos!")
+        self._notify(on_status, "🔊 Słuchaj — to Twój zmieniony głos!")
         self._play_once(sd, processed, sample_rate, output_device,
-                        on_status=on_status)
-        if on_status is not None:
-            on_status("✅ Test gotowy — możesz mówić dalej")
+                        on_status=on_status,
+                        allow_device_fallback=allow_device_fallback)
+        self._notify(on_status, "✅ Test gotowy — możesz mówić dalej")
 
     def stop(self):
         if self.stream is not None:
@@ -858,6 +1056,9 @@ class AudioEngine:
                 pass
         self.stream = None
         self.running = False
+        self.active_input_device = None
+        self.active_output_device = None
+        self.active_output_name = ""
 
     def start_recording(self):
         self._recorded = []
@@ -899,8 +1100,8 @@ def run_gui():
     engine = AudioEngine()
     root = tk.Tk()
     root.title(APP_NAME + " — modulator głosu")
-    root.geometry("640x940")
-    root.minsize(600, 820)
+    root.geometry("640x1010")
+    root.minsize(600, 860)
     root.configure(bg=BG)
     ico = icon_path()
     if ico:
@@ -1255,12 +1456,38 @@ def run_gui():
     engine.on_level = on_level
     engine.on_error = on_error
 
+    # --- Duży status routingu na Discord ------------------------------------
+    # To najważniejsza informacja w aplikacji: bez kabla Discord bierze
+    # normalny mikrofon, a głos na głośnikach tylko przeszkadza.
+    routing_card = card(content)
+    routing_title = tk.Label(
+        routing_card, text="⏳ Sprawdzam VB-CABLE…", bg=CARD, fg=ACCENT,
+        font=(FONT, 14, "bold"), justify="left", wraplength=390)
+    routing_title.grid(row=0, column=0, sticky="w", padx=14,
+                       pady=(12, 2))
+    routing_detail = tk.Label(
+        routing_card,
+        text="START sam ustawi CABLE Input. Nie będziesz słyszał siebie.",
+        bg=CARD, fg="#e8eaff", font=(FONT, 10), justify="left",
+        wraplength=390)
+    routing_detail.grid(row=1, column=0, sticky="w", padx=14,
+                        pady=(0, 12))
+    routing_btn = RoundedButton(
+        routing_card, "⬇  Pobierz / zainstaluj VB-CABLE",
+        lambda: webbrowser.open(VB_CABLE_URL),
+        fill=ACCENT, hover="#ffe45c", fg="#3a2d00",
+        font_size=10, height=52)
+    routing_btn.grid(row=0, column=1, rowspan=2, sticky="ew",
+                     padx=(8, 14), pady=12)
+    routing_card.columnconfigure(0, weight=3)
+    routing_card.columnconfigure(1, weight=2)
+
     # --- Urządzenia ----------------------------------------------------------
     dev_frame = card(content)
     tk.Label(dev_frame, text="🎙️  Mikrofon", bg=CARD, fg=FG,
              font=(FONT, 11, "bold")).grid(row=0, column=0, sticky="w",
                                            padx=14, pady=(12, 5))
-    tk.Label(dev_frame, text="🔊  Wyjście", bg=CARD, fg=FG,
+    tk.Label(dev_frame, text="🎧  Wyjście na Discord", bg=CARD, fg=FG,
              font=(FONT, 11, "bold")).grid(row=1, column=0, sticky="w",
                                            padx=14, pady=5)
     input_box = ttk.Combobox(dev_frame, state="readonly", width=42,
@@ -1269,22 +1496,106 @@ def run_gui():
                               style="Dark.TCombobox", font=(FONT, 11))
     input_box.grid(row=0, column=1, padx=14, pady=(12, 5), sticky="ew")
     output_box.grid(row=1, column=1, padx=14, pady=5, sticky="ew")
+    tk.Label(
+        dev_frame,
+        text=("START sam ustawi CABLE Input. Głośniki/słuchawki są tylko "
+              "do TESTU GŁOSU, nie do mówienia na żywo."),
+        bg=CARD, fg=MUTED, font=(FONT, 9), justify="left",
+        wraplength=430).grid(row=2, column=1, sticky="w", padx=14,
+                             pady=(1, 2))
     dev_frame.columnconfigure(1, weight=1)
     inputs, outputs = [], []
+    default_input_id = None
+    default_output_id = None
+
+    def selected_device(box, devices):
+        pos = box.current()
+        if 0 <= pos < len(devices):
+            return devices[pos][0]
+        return None
+
+    def select_device_by_id(box, devices, dev_id):
+        for pos, (candidate_id, _name) in enumerate(devices):
+            if candidate_id == dev_id:
+                box.current(pos)
+                return True
+        return False
+
+    def update_routing_banner():
+        """Duży status: kabel gotowy albo BRAK KABLA, zawsze widoczny."""
+        cable = find_cable_input(outputs)
+        selected_name = output_box.get()
+        if engine.running and is_cable_input_name(
+                engine.active_output_name):
+            title = "✅ WYJŚCIE NA DISCORD: CABLE Input"
+            detail = ("Działa. Zmieniony głos idzie tylko do kabla, "
+                      "nie słyszysz siebie na głośnikach. W Discordzie "
+                      "mikrofon ma być CABLE Output.")
+            bg, fg = "#0d3d24", GREEN
+        elif cable is not None:
+            title = "✅ WYJŚCIE NA DISCORD: CABLE Input"
+            if selected_name and not is_cable_input_name(selected_name):
+                if is_speaker_output_name(selected_name):
+                    detail = ("⚠️ Wybrane są głośniki/słuchawki. START sam "
+                              "przełączy na CABLE Input, żebyś nie słyszał "
+                              "siebie, a kolega słyszał zmieniony głos.")
+                else:
+                    detail = ("START sam przełączy wyjście na CABLE Input. "
+                              "W Discordzie mikrofon ustaw na CABLE Output.")
+            else:
+                detail = ("Gotowe. START wyśle zmieniony głos tylko do "
+                          "kabla. W Discordzie mikrofon ustaw na "
+                          "CABLE Output i wyłącz Krisp/echo, jeśli psują "
+                          "efekt.")
+            bg, fg = "#0d3d24", GREEN
+        else:
+            title = "❌ BRAK KABLA — Discord usłyszy normalny głos!"
+            detail = ("Zainstaluj VB-CABLE, zrestartuj komputer i kliknij "
+                      "„Odśwież urządzenia”. Potem w Discordzie: Głos i "
+                      "wideo → Mikrofon = CABLE Output. Wyłącz Krisp i "
+                      "anulowanie echa, jeśli efekt znika.")
+            bg, fg = "#451b2c", "#ff8fa0"
+        routing_card.configure(bg=bg, highlightbackground=fg)
+        routing_title.configure(text=title, bg=bg, fg=fg)
+        routing_detail.configure(text=detail, bg=bg)
+        root.update_idletasks()
+        return cable
+
+    def auto_select_cable():
+        """Ustawia najlepsze CABLE Input w liście wyjść. Zwraca je albo None."""
+        cable = find_cable_input(outputs)
+        if cable is not None:
+            select_device_by_id(output_box, outputs, cable[0])
+        update_routing_banner()
+        return cable
+
+    def auto_select_real_microphone():
+        """Wybiera prawdziwy mikrofon, nigdy CABLE Output."""
+        real_inputs = [(dev_id, name) for dev_id, name in inputs
+                       if not is_cable_output_name(name)]
+        if not real_inputs:
+            return None
+        chosen = None
+        for dev_id, name in real_inputs:
+            if dev_id == default_input_id:
+                chosen = (dev_id, name)
+                break
+        if chosen is None:
+            chosen = real_inputs[0]
+        select_device_by_id(input_box, inputs, chosen[0])
+        return chosen
 
     def refresh_devices():
-        nonlocal inputs, outputs
-        # Zapamiętaj wybór po nazwie, żeby odświeżenie nie przestawiało
-        # Mateuszowi mikrofonu/wyjścia na inne urządzenie.
+        nonlocal inputs, outputs, default_input_id, default_output_id
         old_in = input_box.get()
-        old_out = output_box.get()
-        set_status("⏳ Szukam mikrofonu i wyjścia…")
+        set_status("⏳ Szukam mikrofonu i CABLE Input…")
         try:
             sd = load_sounddevice()
             inputs, outputs = list_devices(sd)
-            def_in, def_out = default_devices(sd)
+            default_input_id, default_output_id = default_devices(sd)
         except Exception as exc:
             log_error("Odświeżanie urządzeń nie zadziałało", exc)
+            update_routing_banner()
             show_audio_error(APP_NAME, friendly_audio_error(
                 exc, "znaleźć urządzeń audio"))
             return
@@ -1292,36 +1603,83 @@ def run_gui():
             ["(nie znaleziono mikrofonu)"]
         output_box["values"] = [name for _, name in outputs] or \
             ["(nie znaleziono wyjścia)"]
-        for box, devices, default, old_name in (
-                (input_box, inputs, def_in, old_in),
-                (output_box, outputs, def_out, old_out)):
-            index = 0
-            for pos, (dev_id, name) in enumerate(devices):
-                if name == old_name:
-                    index = pos
+
+        # Mikrofon: zachowaj prawdziwy wybór, ale CABLE Output nigdy nie
+        # jest mikrofonem Mateusza — to wirtualne wejście dla Discorda.
+        input_index = None
+        for pos, (dev_id, name) in enumerate(inputs):
+            if name == old_in and not is_cable_output_name(name):
+                input_index = pos
+                break
+        if input_index is None:
+            for pos, (dev_id, name) in enumerate(inputs):
+                if dev_id == default_input_id and \
+                        not is_cable_output_name(name):
+                    input_index = pos
                     break
-                if dev_id == default:
-                    index = pos
-            if devices:
-                box.current(index)
+        if input_index is None:
+            for pos, (_dev_id, name) in enumerate(inputs):
+                if not is_cable_output_name(name):
+                    input_index = pos
+                    break
+        if inputs:
+            input_box.current(input_index if input_index is not None else 0)
+
+        # Wyjście na żywo: zawsze automatycznie CABLE Input, jeśli jest.
+        # Domyślne głośniki Windows celowo ignorujemy.
+        cable = auto_select_cable()
+        if cable is None and outputs:
+            output_index = 0
+            for pos, (dev_id, _name) in enumerate(outputs):
+                if dev_id == default_output_id:
+                    output_index = pos
+                    break
+            output_box.current(output_index)
+            update_routing_banner()
+
         log_error("Urządzenia audio", details=(
             f"Wejścia: {inputs}\nWyjścia: {outputs}\n"
-            f"Domyślne: wejście={def_in}, wyjście={def_out}"))
+            f"Domyślne: wejście={default_input_id}, "
+            f"wyjście={default_output_id}\n"
+            f"CABLE Input: {cable_input_candidates(outputs)}\n"
+            f"Status routingu: {discord_routing_status(outputs, output_box.get())}"))
         if sd is None:
             set_status("❌ Brak biblioteki audio — użyj gotowego exe")
         elif not inputs:
             set_status("❌ Nie znaleziono mikrofonu — podłącz i odśwież")
-        elif not outputs:
-            set_status("❌ Nie znaleziono wyjścia — podłącz słuchawki")
+        elif cable is None:
+            set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
         elif engine.running:
-            set_status("WŁĄCZONY — mów do mikrofonu 🎙️", on=True)
+            set_status("WŁĄCZONY — WYJŚCIE NA DISCORD: CABLE Input",
+                       on=True)
         else:
             label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
-            set_status(f"WYŁĄCZONY — głos: {label}, kliknij START")
+            set_status(
+                f"WYŁĄCZONY — {label}; WYJŚCIE NA DISCORD: CABLE Input")
+
+    def on_output_selected(_event=None):
+        update_routing_banner()
+        if engine.running:
+            return
+        selected_name = output_box.get()
+        if find_cable_input(outputs) is None:
+            set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
+        elif is_speaker_output_name(selected_name):
+            set_status("⚠️ Głośniki wybrane — START przełączy na kabel")
+        elif is_cable_input_name(selected_name):
+            set_status("✅ WYJŚCIE NA DISCORD: CABLE Input")
+
+    def on_input_selected(_event=None):
+        if is_cable_output_name(input_box.get()):
+            set_status("⚠️ CABLE Output to mikrofon dla Discorda, "
+                       "wybierz prawdziwy mikrofon")
+
+    input_box.bind("<<ComboboxSelected>>", on_input_selected)
+    output_box.bind("<<ComboboxSelected>>", on_output_selected)
 
     refresh_btn = RoundedButton(dev_frame, "↻  Odśwież urządzenia",
                                 refresh_devices, font_size=10, height=38)
-    refresh_btn.grid(row=2, column=1, padx=14, pady=(4, 12), sticky="e")
+    refresh_btn.grid(row=3, column=1, padx=14, pady=(4, 12), sticky="e")
     refresh_btn.configure(width=210)
 
     # --- Głosy ---------------------------------------------------------------
@@ -1342,9 +1700,17 @@ def run_gui():
             btn.set_selected(name == key)
         label = dict(EFFECTS).get(key, key)
         if engine.running:
-            set_status(f"WŁĄCZONY — głos: {label} 🎙️", on=True)
+            set_status(
+                f"WŁĄCZONY — {label}; WYJŚCIE NA DISCORD: CABLE Input",
+                on=True)
+        elif outputs and find_cable_input(outputs) is None:
+            set_status(f"WYŁĄCZONY — {label}; BRAK KABLA")
+        elif outputs:
+            set_status(
+                f"WYŁĄCZONY — {label}; WYJŚCIE NA DISCORD: CABLE Input")
         else:
             set_status(f"WYŁĄCZONY — wybrano głos: {label}, kliknij START")
+        update_routing_banner()
         root.update_idletasks()
 
     for i, (key, label) in enumerate(EFFECTS):
@@ -1401,17 +1767,56 @@ def run_gui():
                              fg="#3a2d00", font_size=13, height=58)
     test_btn.pack(fill="x")
 
-    def selected_device(box, devices):
-        pos = box.current()
-        if 0 <= pos < len(devices):
-            return devices[pos][0]
-        return None
-
     busy = {"start": False, "test": False}
 
+    def show_missing_cable():
+        """Duży komunikat, gdy Discord słyszałby normalny głos."""
+        update_routing_banner()
+        set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
+        message = (
+            "BRAK KABLA — Discord usłyszy Twój normalny głos!\n\n"
+            "Nie uruchamiam modulatora na głośnikach, bo wtedy Ty "
+            "słyszałbyś siebie, a kolega na Discordzie dalej słyszałby "
+            "normalny mikrofon.\n\n" + DISCORD_SETUP_TEXT +
+            "\n\nOtworzyć teraz stronę pobrania VB-CABLE?")
+        log_error("START zablokowany w GUI: brak VB-CABLE",
+                  details=message)
+        if messagebox.askyesno(
+                "BRAK KABLA — zainstaluj VB-CABLE", message):
+            webbrowser.open(VB_CABLE_URL)
+
+    def ensure_real_microphone(action):
+        """Zwraca (id, nazwa) prawdziwego mikrofonu albo None po błędzie."""
+        input_dev = selected_device(input_box, inputs)
+        input_name = input_box.get()
+        if input_dev is not None and is_cable_output_name(input_name):
+            chosen = auto_select_real_microphone()
+            if chosen is not None:
+                log_error(
+                    f"{action}: przełączono mikrofon z CABLE Output",
+                    details=f"Nowy mikrofon: {chosen}")
+                return chosen
+            msg = ("Wybrany mikrofon to CABLE Output. To jest wirtualny "
+                   "mikrofon dla Discorda, a nie Twój prawdziwy mikrofon.\n"
+                   "Podłącz/wybierz prawdziwy mikrofon, np. Realtek, "
+                   "i kliknij „Odśwież urządzenia”.")
+            log_error(f"{action} bez prawdziwego mikrofonu", details=msg)
+            show_audio_error(APP_NAME, msg)
+            return None
+        if input_dev is None:
+            chosen = auto_select_real_microphone()
+            if chosen is not None:
+                return chosen
+            msg = ("Nie wybrano mikrofonu.\nPodłącz mikrofon i kliknij "
+                   "„Odśwież urządzenia”.")
+            log_error(f"{action} bez mikrofonu", details=msg)
+            show_audio_error(APP_NAME, msg)
+            return None
+        return input_dev, input_name
+
     def toggle_start():
-        # Klik ZAWSZE coś robi: od razu zmienia status/przycisk, a próby
-        # audio idą w tle, więc okno nie zamarza i widać postęp.
+        # Klik ZAWSZE coś robi. START najpierw odświeża urządzenia i sam
+        # ustawia CABLE Input; bez kabla nie startuje na głośnikach.
         if busy["start"]:
             set_status("⏳ URUCHAMIAM… poczekaj chwilę")
             return
@@ -1422,33 +1827,43 @@ def run_gui():
             start_btn.set_text("▶   START")
             start_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
             label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
-            set_status(f"WYŁĄCZONY — głos: {label}, kliknij START")
+            if find_cable_input(outputs) is None:
+                set_status(f"WYŁĄCZONY — {label}; BRAK KABLA")
+            else:
+                set_status(
+                    f"WYŁĄCZONY — {label}; "
+                    "WYJŚCIE NA DISCORD: CABLE Input")
+            update_routing_banner()
             meter_level["value"] = 0.0
             draw_meter()
             return
-        input_dev = selected_device(input_box, inputs)
-        output_dev = selected_device(output_box, outputs)
-        if input_dev is None:
-            msg = ("Nie wybrano mikrofonu.\nPodłącz mikrofon i kliknij "
-                   "„Odśwież urządzenia”.")
-            log_error("START bez mikrofonu", details=msg)
-            show_audio_error(APP_NAME, msg)
+
+        selected_before = output_box.get()
+        refresh_devices()
+        cable_candidates = cable_input_candidates(outputs)
+        if not cable_candidates:
+            show_missing_cable()
             return
-        if output_dev is None:
-            msg = ("Nie wybrano wyjścia dźwięku.\nPodłącz słuchawki albo "
-                   "wybierz CABLE Input i kliknij „Odśwież urządzenia”.")
-            log_error("START bez wyjścia", details=msg)
-            show_audio_error(APP_NAME, msg)
+        cable = auto_select_cable()
+        output_dev, out_name = cable
+        microphone = ensure_real_microphone("START")
+        if microphone is None:
             return
+        input_dev, in_name = microphone
+        if selected_before and not is_cable_input_name(selected_before):
+            log_error(
+                "START automatycznie przełączył wyjście na CABLE Input",
+                details=(f"Było wybrane: {selected_before}\n"
+                         f"Ustawiono: {out_name}"))
         busy["start"] = True
         start_btn.set_text("⏳  URUCHAMIAM…")
         start_btn.set_colors(ACCENT, "#3a2d00", "#ffe45c")
-        set_status("⏳ URUCHAMIAM… próbuję ustawień mikrofonu")
-        out_name = output_box.get()
-        in_name = input_box.get()
+        set_status("⏳ URUCHAMIAM… WYJŚCIE NA DISCORD: CABLE Input")
+        update_routing_banner()
         log_error("Kliknięto START", details=(
             f"Mikrofon: {input_dev} {in_name}\n"
-            f"Wyjście: {output_dev} {out_name}\n"
+            f"Wyjście na Discord: {output_dev} {out_name}\n"
+            f"Wszystkie CABLE Input: {cable_candidates}\n"
             f"Głos: {effect_var.get()}"))
 
         def progress(text):
@@ -1456,7 +1871,11 @@ def run_gui():
 
         def work():
             try:
-                engine.start(input_dev, output_dev, on_status=progress)
+                engine.start(
+                    input_dev, output_dev, on_status=progress,
+                    output_name=out_name,
+                    output_candidates=cable_candidates,
+                    require_cable=True, allow_input_fallback=False)
             except Exception as exc:
                 message = str(exc)
                 log_error("START nie zadziałał", exc)
@@ -1464,6 +1883,7 @@ def run_gui():
                     busy["start"] = False
                     start_btn.set_text("▶   START")
                     start_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
+                    update_routing_banner()
                     show_audio_error(APP_NAME, msg)
                 root.after(0, fail)
                 return
@@ -1471,16 +1891,15 @@ def run_gui():
                 busy["start"] = False
                 start_btn.set_text("■   STOP")
                 start_btn.set_colors(RED, "#ffffff", "#ff7b8b")
+                if engine.active_output_device is not None:
+                    select_device_by_id(
+                        output_box, outputs, engine.active_output_device)
                 label = dict(EFFECTS).get(
                     effect_var.get(), effect_var.get())
-                if "CABLE" in out_name.upper():
-                    set_status(
-                        f"WŁĄCZONY — {label}, głos idzie do kabla",
-                        on=True)
-                else:
-                    set_status(
-                        f"WŁĄCZONY — {label}, mów do mikrofonu 🎙️",
-                        on=True)
+                set_status(
+                    f"WŁĄCZONY — {label}; "
+                    "WYJŚCIE NA DISCORD: CABLE Input", on=True)
+                update_routing_banner()
             root.after(0, ok)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1495,14 +1914,23 @@ def run_gui():
             set_status("⚠️ " + msg, on=True)
             messagebox.showwarning(APP_NAME, msg)
             return
-        input_dev = selected_device(input_box, inputs)
-        output_dev = selected_device(output_box, outputs)
-        if input_dev is None or output_dev is None:
-            msg = ("Wybierz mikrofon i wyjście (słuchawki), potem kliknij "
-                   "„Odśwież urządzenia” i TESTUJ GŁOS jeszcze raz.")
-            log_error("TEST GŁOSU bez urządzeń", details=msg)
+        refresh_devices()
+        microphone = ensure_real_microphone("TEST GŁOSU")
+        if microphone is None:
+            return
+        input_dev, in_name = microphone
+        # Test ma być słyszalny tylko dla Mateusza, więc odtwarzamy go
+        # na słuchawkach/głośnikach, nigdy do CABLE Input/Discorda.
+        test_output = choose_test_output(outputs, default_output_id)
+        if test_output is None:
+            msg = ("Nie znaleziono słuchawek ani głośników do TESTU "
+                   "GŁOSU.\nPodłącz słuchawki i kliknij „Odśwież "
+                   "urządzenia”. Test celowo nie idzie do CABLE Input, "
+                   "żeby kolega na Discordzie go nie słyszał.")
+            log_error("TEST GŁOSU bez słuchawek", details=msg)
             show_audio_error(APP_NAME, msg)
             return
+        output_dev, out_name = test_output
         busy["test"] = True
         test_btn.set_text("🎙️  Mów teraz…")
         label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
@@ -1510,8 +1938,8 @@ def run_gui():
             f"🎙️ TEST ({label}): mów do mikrofonu przez kilka sekund",
             on=True)
         log_error("Kliknięto TESTUJ GŁOS", details=(
-            f"Mikrofon: {input_dev} {input_box.get()}\n"
-            f"Wyjście: {output_dev} {output_box.get()}\n"
+            f"Mikrofon: {input_dev} {in_name}\n"
+            f"Wyjście testu (słuchawki): {output_dev} {out_name}\n"
             f"Głos: {effect_var.get()}"))
 
         def work():
@@ -1519,7 +1947,8 @@ def run_gui():
                 engine.test_voice(
                     input_dev, output_dev,
                     on_status=lambda text: root.after(
-                        0, lambda msg=text: set_status(msg, on=True)))
+                        0, lambda msg=text: set_status(msg, on=True)),
+                    output_name=out_name, allow_device_fallback=False)
             except Exception as exc:
                 message = str(exc)
                 log_error("TEST GŁOSU nie zadziałał", exc)
@@ -1530,6 +1959,7 @@ def run_gui():
                     busy["test"] = False
                     test_btn.set_text(
                         "🎧  TESTUJ GŁOS — mów, a usłyszysz siebie")
+                    update_routing_banner()
                 root.after(0, done)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1566,27 +1996,24 @@ def run_gui():
     tk.Label(info_frame, text="🎧  Discord i gry — VB-CABLE", bg=CARD,
              fg=ACCENT, font=(FONT, 11, "bold")).pack(anchor="w", padx=14,
                                                       pady=(10, 3))
-    info = (
-        "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.\n"
-        "2. W BananVoice jako Wyjście wybierz „CABLE Input” i kliknij START.\n"
-        "3. W Discordzie jako mikrofon wybierz „CABLE Output”.\n"
-        "Używaj słuchawek, żeby nie było sprzężenia."
-    )
+    info = DISCORD_SETUP_TEXT
     tk.Label(info_frame, text=info, bg=CARD, fg="#e8eaff", justify="left",
              font=(FONT, 10), wraplength=560).pack(anchor="w", padx=14)
     cable_btn = RoundedButton(
-        info_frame, "Pobierz VB-CABLE  ↗",
-        lambda: webbrowser.open("https://vb-audio.com/Cable/"),
-        font_size=10, height=38)
+        info_frame, "⬇  Pobierz / zainstaluj VB-CABLE  ↗",
+        lambda: webbrowser.open(VB_CABLE_URL),
+        fill=ACCENT, hover="#ffe45c", fg="#3a2d00",
+        font_size=10, height=42)
     cable_btn.pack(anchor="e", padx=14, pady=(7, 12))
-    cable_btn.configure(width=220)
+    cable_btn.configure(width=300)
 
     # Każdy przycisk zgłasza błąd w statusie i oknie, nigdy po cichu.
     def button_error(text, exc):
         show_audio_error(APP_NAME, friendly_audio_error(
             exc, f"wykonać akcji „{text}”"))
 
-    for btn in ([refresh_btn, start_btn, record_btn, test_btn, cable_btn] +
+    for btn in ([refresh_btn, start_btn, record_btn, test_btn, cable_btn,
+                 routing_btn] +
                 list(effect_buttons.values())):
         btn.on_command_error = button_error
         tk.Misc.lift(btn)
@@ -1829,6 +2256,88 @@ def self_test():
         assert "log" in message.lower() and ".txt" in message
     assert "Mikrofon" in friendly_audio_error(
         RuntimeError("Permission denied"), "uruchomić audio")
+
+    # Routing na Discord: CABLE Input wykrywane automatycznie,
+    # głośniki nigdy nie są wyjściem na żywo.
+    routing_outputs = [
+        (1, "Speakers/Headphones (Realtek) [Windows WASAPI]"),
+        (5, "CABLE Input (VB-Audio Virtual Cable) [MME]"),
+        (3, "CABLE Input (VB-Audio Virtual Cable) [Windows WASAPI]"),
+        (4, "CABLE-A Input (VB-Audio Cable A) [Windows WASAPI]"),
+    ]
+    assert is_cable_input_name(routing_outputs[2][1])
+    assert is_cable_output_name("CABLE Output (VB-Audio Virtual Cable)")
+    assert is_speaker_output_name(routing_outputs[0][1])
+    assert not is_speaker_output_name(routing_outputs[2][1])
+    assert find_cable_input(routing_outputs)[0] == 3
+    assert [dev_id for dev_id, _ in
+            cable_input_candidates(routing_outputs)] == [3, 5, 4]
+    assert discord_routing_status(routing_outputs) == \
+        "WYJŚCIE NA DISCORD: CABLE Input"
+    assert "przełączy z głośników" in discord_routing_status(
+        routing_outputs, routing_outputs[0][1])
+    assert discord_routing_status([routing_outputs[0]]).startswith(
+        "BRAK KABLA")
+    # TEST GŁOSU odtwarza tylko na słuchawkach/głośnikach, nie do kabla,
+    # nawet gdyby Windows miał kabel jako domyślne wyjście.
+    assert choose_test_output(routing_outputs, default_id=3)[0] == 1
+    assert choose_test_output(routing_outputs[1:], default_id=3) is None
+    assert "CABLE Output" in DISCORD_SETUP_TEXT
+    assert "Krisp" in DISCORD_SETUP_TEXT
+    assert "anulowanie echa" in DISCORD_SETUP_TEXT
+
+    # START w trybie Discorda odrzuca głośniki i w ogóle nie otwiera
+    # strumienia, zamiast po cichu wysyłać głos Mateuszowi na głośniki.
+    try:
+        AudioEngine().start(
+            0, 1, sd=fake, output_name=routing_outputs[0][1],
+            require_cable=True, allow_input_fallback=False)
+        raise AssertionError("START na głośnikach powinien być zablokowany")
+    except AudioStartError as exc:
+        assert "BRAK KABLA" in str(exc)
+        assert "CABLE Output" in str(exc)
+
+    # START na kablu używa wyłącznie CABLE Input, bez fallbacku na
+    # domyślne wyjście/głośniki.
+    cable_engine = AudioEngine()
+    cable_engine.start(
+        0, 3, sd=fake, output_name=routing_outputs[2][1],
+        output_candidates=cable_input_candidates(routing_outputs),
+        require_cable=True, allow_input_fallback=False)
+    assert cable_engine.running
+    assert cable_engine.active_output_device == 3
+    assert is_cable_input_name(cable_engine.active_output_name)
+    assert all("wyjście=3" in attempt
+               for attempt in cable_engine.last_attempts)
+    cable_engine.stop()
+
+    # Gdy pierwszy wariant CABLE Input padnie, próbujemy kolejny wariant
+    # kabla (np. MME), nadal nigdy głośników.
+    class FlakyCableSD(FakeSD):
+        @staticmethod
+        def check_output_settings(**kwargs):
+            if kwargs.get("device") == 3:
+                raise RuntimeError("CABLE Input WASAPI unavailable")
+            return FakeSD.check_output_settings(**kwargs)
+
+    flaky_engine = AudioEngine()
+    flaky_engine.start(
+        0, 3, sd=FlakyCableSD(), output_name=routing_outputs[2][1],
+        output_candidates=cable_input_candidates(routing_outputs),
+        require_cable=True, allow_input_fallback=False)
+    assert flaky_engine.active_output_device == 5
+    assert all(("wyjście=3" in attempt or "wyjście=5" in attempt)
+               for attempt in flaky_engine.last_attempts)
+    flaky_engine.stop()
+
+    # TEST GŁOSU nie może odtwarzać do kabla/Discorda.
+    try:
+        AudioEngine().test_voice(
+            0, 3, sd=fake, output_name=routing_outputs[2][1],
+            allow_device_fallback=False)
+        raise AssertionError("TEST do CABLE Input powinien być zablokowany")
+    except AudioStartError as exc:
+        assert "nie może iść do CABLE Input" in str(exc)
 
     # Lista urządzeń nie może crashować bez sounddevice/mikrofonu.
     inputs, outputs = list_devices()
