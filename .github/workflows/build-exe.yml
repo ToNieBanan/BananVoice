@@ -1,0 +1,47 @@
+name: Build BananVoice.exe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: bananvoice-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install pyinstaller==6.11.1 "numpy==1.26.4" "sounddevice==0.5.1"
+      - name: Self-test DSP (bez mikrofonu)
+        run: python bananvoice.py --self-test
+      - name: Build exe
+        run: pyinstaller --onefile --windowed --name BananVoice --icon bananvoice.ico --add-data "bananvoice.ico;." --collect-all sounddevice bananvoice.py
+      - name: Test exe launch
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/BananVoice.exe -ArgumentList '--self-test' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "exe self-test failed: $($p.ExitCode)" }
+          if ((Get-Item dist/BananVoice.exe).Length -lt 5MB) { throw "exe too small" }
+      - name: Publish to Releases v1.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          name: BananVoice v1.0
+          files: dist/BananVoice.exe
+          body: |
+            BananVoice — modulator głosu na żywo.
+            Pobierz BananVoice.exe, wybierz mikrofon i wyjście, kliknij START
+            i wybierz głos: Dziecko, Bardzo niski, Wysoki, Robot, Demon,
+            Wiewiórka, Radio, Kosmita albo Normalny. Echo i wysokość głosu
+            ustawiasz suwakami.
+
+            Do Discorda i gier zainstaluj darmowy VB-CABLE (vb-audio.com/Cable):
+            w BananVoice jako wyjście wybierz CABLE Input, a w Discordzie
+            jako mikrofon wybierz CABLE Output.
