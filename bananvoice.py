@@ -14,10 +14,13 @@ Uruchomienie:  python bananvoice.py
 Self-test DSP: python bananvoice.py --self-test   (bez mikrofonu)
 """
 import copy
+import datetime
 import os
 import sys
+import tempfile
 import threading
 import time
+import traceback
 import wave
 import webbrowser
 
@@ -74,6 +77,90 @@ def icon_path():
         if os.path.exists(path):
             return path
     return None
+
+
+def log_path():
+    """Plik logu obok exe (albo obok skryptu), z bezpiecznym fallbackiem."""
+    override = os.environ.get("BANANVOICE_LOG")
+    if override:
+        return override
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.dirname(os.path.abspath(sys.executable)))
+    candidates.append(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.getcwd())
+    candidates.append(tempfile.gettempdir())
+    for folder in candidates:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "bananvoice-log.txt")
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return path
+        except Exception:
+            continue
+    return os.path.join(tempfile.gettempdir(), "bananvoice-log.txt")
+
+
+def log_error(context, exc=None, details=None):
+    """Dopisuje błąd i szczegóły do logu; zwraca ścieżkę logu."""
+    path = log_path()
+    try:
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lines = [f"\n[{stamp}] {context}"]
+        if details:
+            lines.append(str(details))
+        if exc is not None:
+            lines.append("".join(traceback.format_exception(
+                type(exc), exc, exc.__traceback__)).rstrip())
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except Exception:
+        pass
+    return path
+
+
+def friendly_audio_error(exc, action="uruchomić audio"):
+    """Tłumaczy typowe błędy PortAudio/Windows na zrozumiały polski."""
+    raw = str(exc).strip() or exc.__class__.__name__
+    low = raw.lower()
+    hints = []
+    if any(word in low for word in (
+            "permission", "access denied", "unauthorized", "privacy")):
+        hints.append(
+            "Windows mógł zablokować mikrofon. Sprawdź: Ustawienia → "
+            "Prywatność i zabezpieczenia → Mikrofon → zezwól aplikacjom "
+            "na dostęp do mikrofonu.")
+    if any(word in low for word in (
+            "busy", "in use", "already", "exclusive", "unanticipated host")):
+        hints.append(
+            "Mikrofon albo wyjście może być zajęte przez inną aplikację "
+            "(Discord, grę, przeglądarkę). Zamknij ją albo wybierz inne "
+            "urządzenie i spróbuj ponownie.")
+    if any(word in low for word in (
+            "invalid device", "no device", "device unavailable",
+            "not found", "disconnected")):
+        hints.append(
+            "Urządzenie mogło zniknąć albo zostać odłączone. Kliknij "
+            "„Odśwież urządzenia”, wybierz mikrofon i wyjście jeszcze raz.")
+    if any(word in low for word in (
+            "sample rate", "samplerate", "invalid sample", "channels",
+            "format", "painvalid")):
+        hints.append(
+            "Urządzenie nie przyjęło próbowanych częstotliwości, kanałów "
+            "ani formatów. Spróbuj innego mikrofonu/wyjścia albo ustaw "
+            "w Windows format 48000 Hz.")
+    if not hints:
+        hints.append(
+            "Spróbuj innego mikrofonu/wyjścia, odłącz i podłącz słuchawki, "
+            "zamknij Discord/grę używającą mikrofonu i kliknij jeszcze raz.")
+    return (f"Nie udało się {action}.\n\n" + "\n".join(hints) +
+            f"\n\nSzczegóły techniczne: {raw}\n"
+            f"Log zapisano w pliku:\n{log_path()}")
+
+
+class AudioStartError(RuntimeError):
+    """Błąd audio z gotowym polskim komunikatem dla użytkownika."""
 
 
 # --------------------------------------------------------------------------
@@ -309,8 +396,22 @@ def load_sounddevice():
     try:
         import sounddevice
         return sounddevice
-    except Exception:
+    except Exception as exc:
+        log_error("Nie udało się załadować biblioteki sounddevice", exc)
         return None
+
+
+def _device_info(sd, device):
+    """Informacje o urządzeniu albo pusty słownik (None = domyślne)."""
+    if sd is None:
+        return {}
+    try:
+        if device is None:
+            return {}
+        info = sd.query_devices(device)
+        return dict(info) if isinstance(info, dict) else {}
+    except Exception:
+        return {}
 
 
 def list_devices(sd=None):
@@ -323,11 +424,20 @@ def list_devices(sd=None):
     try:
         for i, dev in enumerate(sd.query_devices()):
             name = str(dev.get("name", f"Urządzenie {i}"))
+            # Dopisz host API, bo Windows pokazuje ten sam Realtek kilka razy
+            # (MME / DirectSound / WASAPI) i tylko część wariantów działa.
+            try:
+                host = sd.query_hostapis(int(dev.get("hostapi", -1)))
+                host_name = str(host.get("name", "")).strip()
+            except Exception:
+                host_name = ""
+            label = f"{name} [{host_name}]" if host_name else name
             if int(dev.get("max_input_channels", 0)) > 0:
-                inputs.append((i, name))
+                inputs.append((i, label))
             if int(dev.get("max_output_channels", 0)) > 0:
-                outputs.append((i, name))
-    except Exception:
+                outputs.append((i, label))
+    except Exception as exc:
+        log_error("Nie udało się pobrać listy urządzeń audio", exc)
         return [], []
     return inputs, outputs
 
@@ -340,9 +450,43 @@ def default_devices(sd=None):
         return None, None
     try:
         default = sd.default.device
-        return int(default[0]), int(default[1])
-    except Exception:
+        values = []
+        for value in (default[0], default[1]):
+            value = int(value)
+            values.append(value if value >= 0 else None)
+        return values[0], values[1]
+    except Exception as exc:
+        log_error("Nie udało się ustalić domyślnych urządzeń audio", exc)
         return None, None
+
+
+def candidate_sample_rates(sd, input_device, output_device):
+    """Częstotliwości do prób: domyślne urządzeń, potem typowe Windows."""
+    rates = []
+    for device in (input_device, output_device):
+        rate = _device_info(sd, device).get("default_samplerate")
+        try:
+            if rate:
+                rates.append(int(round(float(rate))))
+        except Exception:
+            pass
+    rates.extend([48000, 44100, 32000, 22050, 16000])
+    unique = []
+    for rate in rates:
+        if rate > 0 and rate not in unique:
+            unique.append(rate)
+    return unique
+
+
+def candidate_channels(sd, input_device, output_device):
+    """Pary kanałów (wejście, wyjście) od najprostszej do zapasowych."""
+    in_info = _device_info(sd, input_device)
+    out_info = _device_info(sd, output_device)
+    max_in = int(in_info.get("max_input_channels", 2) or 2)
+    max_out = int(out_info.get("max_output_channels", 2) or 2)
+    pairs = [(1, 1), (1, 2), (2, 2), (2, 1)]
+    result = [(i, o) for i, o in pairs if i <= max_in and o <= max_out]
+    return result or [(max(1, min(2, max_in)), max(1, min(2, max_out)))]
 
 
 def write_wav(path, samples, sample_rate=SAMPLE_RATE):
@@ -355,7 +499,6 @@ def write_wav(path, samples, sample_rate=SAMPLE_RATE):
         wav.setframerate(int(sample_rate))
         wav.writeframes(pcm.tobytes())
     return path
-
 
 
 def process_test_voice(samples, effect_key, pitch_semitones=0.0,
@@ -372,11 +515,63 @@ def process_test_voice(samples, effect_key, pitch_semitones=0.0,
     out = [fx.process(x[i:i + BLOCK]) for i in range(0, len(x), BLOCK)]
     return np.concatenate(out) if out else np.zeros(0, dtype=np.float32)
 
+
+def _to_mono_float(block):
+    """Dowolny blok wejściowy (mono/stereo, float/int) -> mono float32."""
+    data = np.asarray(block)
+    if data.dtype == np.int16:
+        data = data.astype(np.float32) / 32768.0
+    elif data.dtype == np.int32:
+        data = data.astype(np.float32) / 2147483648.0
+    else:
+        data = data.astype(np.float32)
+    if data.ndim == 1:
+        return data.reshape(-1)
+    if data.shape[1] == 1:
+        return data[:, 0]
+    return np.mean(data, axis=1).astype(np.float32)
+
+
+def _resample(samples, from_rate, to_rate):
+    """Proste przesamplowanie liniowe do odtwarzania testu."""
+    data = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if int(from_rate) == int(to_rate) or len(data) == 0:
+        return data
+    new_len = max(1, int(round(len(data) * float(to_rate) / from_rate)))
+    positions = np.linspace(0, len(data) - 1, new_len)
+    return np.interp(positions, np.arange(len(data)), data).astype(
+        np.float32)
+
+
+def _fill_output(outdata, processed):
+    """Wpisuje mono do wyjścia 1/2-kanałowego, float albo int16."""
+    frames = outdata.shape[0]
+    data = np.asarray(processed, dtype=np.float32).reshape(-1)
+    if len(data) < frames:
+        data = np.pad(data, (0, frames - len(data)))
+    data = np.clip(data[:frames], -1.0, 1.0)
+    if outdata.dtype == np.int16:
+        values = (data * 32767.0).astype(np.int16)
+    elif outdata.dtype == np.int32:
+        values = (data * 2147483647.0).astype(np.int32)
+    else:
+        values = data
+    for channel in range(outdata.shape[1]):
+        outdata[:, channel] = values
+
+
 # --------------------------------------------------------------------------
 # Silnik audio na żywo
 # --------------------------------------------------------------------------
 class AudioEngine:
-    """Strumień mikrofon -> efekt -> wyjście (+ nagrywanie)."""
+    """Strumień mikrofon -> efekt -> wyjście (+ nagrywanie).
+
+    Realtek i inne karty Windows często odrzucają sztywne 44100 Hz
+    albo parę kanałów (1, 2). Dlatego START próbuje po kolei:
+    domyślne częstotliwości urządzeń, 48000, 44100, 32000, 22050,
+    16000 Hz, różne kanały i formaty float32/int16, a na końcu
+    urządzenia domyślne Windows (None), gdy wybrane zniknęło.
+    """
 
     def __init__(self, on_level=None, on_error=None):
         self.effect = VoiceEffect()
@@ -387,71 +582,267 @@ class AudioEngine:
         self.recording = False
         self._recorded = []
         self.sample_rate = SAMPLE_RATE
+        self.last_attempts = []
 
-    def start(self, input_device, output_device):
-        sd = load_sounddevice()
-        if sd is None:
-            raise RuntimeError(
-                "Brak biblioteki audio (sounddevice). "
-                "Zainstaluj ją albo użyj gotowego BananVoice.exe.")
-        self.stop()
-        errors = []
+    def _set_sample_rate(self, sample_rate):
+        sample_rate = int(sample_rate)
+        if sample_rate == self.sample_rate and \
+                self.effect.sr == sample_rate:
+            return
+        old = self.effect
+        self.effect = VoiceEffect(sample_rate)
+        self.effect.set_effect(old.effect)
+        self.effect.set_pitch_semitones(old.pitch_semitones)
+        self.effect.set_echo_amount(old.echo_amount)
+        self.sample_rate = sample_rate
 
-        def callback(indata, outdata, frames, time_info, status):
-            try:
-                mono = indata[:, 0].astype(np.float32)
-                processed = self.effect.process(mono)
-                outdata[:, 0] = processed
-                if outdata.shape[1] > 1:
-                    outdata[:, 1] = processed
-                if self.recording:
-                    self._recorded.append(processed.copy())
-                if self.on_level is not None:
-                    level = float(np.sqrt(np.mean(processed ** 2)))
-                    self.on_level(min(1.0, level * 3.0))
-            except Exception as exc:  # nie wywalaj strumienia audio
-                outdata[:] = 0
-                if not errors:
-                    errors.append(exc)
-                    if self.on_error is not None:
-                        self.on_error(str(exc))
-
+    def _callback(self, indata, outdata, frames, time_info, status):
         try:
-            self.stream = sd.Stream(
-                device=(input_device, output_device),
-                samplerate=self.sample_rate, blocksize=BLOCK,
-                channels=(1, 2), dtype="float32", callback=callback)
-            self.stream.start()
-        except Exception:
-            self.stop()
-            raise
-        self.running = True
+            mono = _to_mono_float(indata)
+            processed = self.effect.process(mono)
+            _fill_output(outdata, processed)
+            if self.recording:
+                self._recorded.append(processed.copy())
+            if self.on_level is not None:
+                level = float(np.sqrt(np.mean(processed ** 2)))
+                self.on_level(min(1.0, level * 3.0))
+        except Exception as exc:  # nie wywalaj strumienia audio
+            try:
+                outdata[:] = 0
+            except Exception:
+                pass
+            if not getattr(self, "_callback_error_seen", False):
+                self._callback_error_seen = True
+                log_error("Błąd podczas przetwarzania głosu na żywo", exc)
+                if self.on_error is not None:
+                    self.on_error(friendly_audio_error(
+                        exc, "przetwarzać głosu na żywo"))
 
-    def test_voice(self, input_device, output_device, on_status=None):
-        """Nagrywa kilka sekund, przetwarza głosem i odtwarza po pauzie."""
-        sd = load_sounddevice()
+    def _try_stream(self, sd, input_device, output_device, sample_rate,
+                    channels, dtype):
+        stream = sd.Stream(
+            device=(input_device, output_device),
+            samplerate=sample_rate, blocksize=BLOCK,
+            channels=channels, dtype=dtype, callback=self._callback)
+        try:
+            stream.start()
+            # Krótka weryfikacja: część sterowników otwiera strumień,
+            # a dopiero potem go zamyka z błędem.
+            time.sleep(0.12)
+            active = getattr(stream, "active", True)
+            if active is False:
+                raise RuntimeError(
+                    "Strumień audio otworzył się, ale od razu się zatrzymał.")
+        except Exception:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+            raise
+        return stream
+
+    def start(self, input_device, output_device, on_status=None, sd=None):
         if sd is None:
-            raise RuntimeError(
-                "Brak biblioteki audio (sounddevice). "
-                "Zainstaluj ją albo użyj gotowego BananVoice.exe.")
+            sd = load_sounddevice()
+        if sd is None:
+            exc = RuntimeError("Brak biblioteki audio (sounddevice).")
+            log_error("START bez biblioteki sounddevice", exc)
+            raise AudioStartError(friendly_audio_error(
+                exc, "uruchomić audio — użyj gotowego BananVoice.exe"))
+        self.stop()
+        self._callback_error_seen = False
+        attempts = []
+        errors = []
+        # Wybrane urządzenia, potem domyślne Windows jako fallback.
+        device_pairs = [(input_device, output_device)]
+        if output_device is not None:
+            device_pairs.append((input_device, None))
+        if input_device is not None:
+            device_pairs.append((None, output_device))
+        device_pairs.append((None, None))
+
+        for in_dev, out_dev in device_pairs:
+            rates = candidate_sample_rates(sd, in_dev, out_dev)
+            channel_pairs = candidate_channels(sd, in_dev, out_dev)
+            for sample_rate in rates:
+                for channels in channel_pairs:
+                    for dtype in ("float32", "int16"):
+                        label = (f"wejście={in_dev}, wyjście={out_dev}, "
+                                 f"{sample_rate} Hz, kanały={channels}, "
+                                 f"format={dtype}")
+                        attempts.append(label)
+                        if on_status is not None:
+                            on_status(
+                                f"⏳ URUCHAMIAM… próbuję {sample_rate} Hz")
+                        # Szybkie sprawdzenie ustawień, jeśli dostępne.
+                        try:
+                            if hasattr(sd, "check_input_settings"):
+                                sd.check_input_settings(
+                                    device=in_dev, channels=channels[0],
+                                    dtype=dtype, samplerate=sample_rate)
+                            if hasattr(sd, "check_output_settings"):
+                                sd.check_output_settings(
+                                    device=out_dev, channels=channels[1],
+                                    dtype=dtype, samplerate=sample_rate)
+                        except Exception as exc:
+                            errors.append(f"{label}: {exc}")
+                            continue
+                        try:
+                            self._set_sample_rate(sample_rate)
+                            self.stream = self._try_stream(
+                                sd, in_dev, out_dev, sample_rate,
+                                channels, dtype)
+                        except Exception as exc:
+                            errors.append(f"{label}: {exc}")
+                            self.stream = None
+                            continue
+                        self.running = True
+                        self.last_attempts = attempts
+                        log_error(
+                            "START audio OK",
+                            details=(f"Działa: {label}\n"
+                                     f"Prób przed sukcesem: "
+                                     f"{len(attempts) - 1}"))
+                        if on_status is not None:
+                            on_status(
+                                f"✅ Audio działa: {sample_rate} Hz")
+                        return label
+        self.running = False
+        self.stream = None
+        self.last_attempts = attempts
+        details = "\n".join(errors[-30:]) or "Brak szczegółów."
+        exc = RuntimeError(
+            "Żadna kombinacja urządzeń nie zadziałała. Ostatnie błędy:\n"
+            + details)
+        log_error("START audio nie zadziałał po wszystkich próbach", exc,
+                  details=f"Próby ({len(attempts)}):\n" +
+                  "\n".join(attempts))
+        raise AudioStartError(friendly_audio_error(exc, "uruchomić audio"))
+
+    def _record_once(self, sd, input_device, on_status=None):
+        """Nagrywa test, próbując częstotliwości/kanałów/formatów."""
+        errors = []
+        device_options = [input_device]
+        if input_device is not None:
+            device_options.append(None)
+        for in_dev in device_options:
+            for sample_rate in candidate_sample_rates(sd, in_dev, None):
+                max_in = int(_device_info(sd, in_dev).get(
+                    "max_input_channels", 2) or 2)
+                for channels in [c for c in (1, 2) if c <= max_in] or [1]:
+                    for dtype in ("float32", "int16"):
+                        if on_status is not None:
+                            on_status(
+                                "🎙️ TEST: mów do mikrofonu przez "
+                                f"kilka sekund ({sample_rate} Hz)")
+                        try:
+                            if hasattr(sd, "check_input_settings"):
+                                sd.check_input_settings(
+                                    device=in_dev, channels=channels,
+                                    dtype=dtype, samplerate=sample_rate)
+                            frames = int(TEST_SECONDS * sample_rate)
+                            recorded = sd.rec(
+                                frames, samplerate=sample_rate,
+                                channels=channels, dtype=dtype,
+                                device=in_dev)
+                            sd.wait()
+                            mono = _to_mono_float(recorded)
+                            if len(mono) == 0:
+                                raise RuntimeError(
+                                    "Mikrofon zwrócił puste nagranie.")
+                            return mono, sample_rate
+                        except Exception as exc:
+                            errors.append(
+                                f"wejście={in_dev}, {sample_rate} Hz, "
+                                f"kanały={channels}, {dtype}: {exc}")
+        exc = RuntimeError(
+            "Nie udało się nagrać z mikrofonu. Ostatnie błędy:\n" +
+            "\n".join(errors[-20:]))
+        log_error("TEST GŁOSU: nagrywanie nie zadziałało", exc)
+        raise AudioStartError(friendly_audio_error(
+            exc, "nagrać głosu z mikrofonu"))
+
+    def _play_once(self, sd, processed, sample_rate, output_device,
+                   on_status=None):
+        """Odtwarza test, próbując kanałów/formatów i wyjścia domyślnego."""
+        errors = []
+        device_options = [output_device]
+        if output_device is not None:
+            device_options.append(None)
+        for out_dev in device_options:
+            max_out = int(_device_info(sd, out_dev).get(
+                "max_output_channels", 2) or 2)
+            play_rates = candidate_sample_rates(sd, None, out_dev)
+            if sample_rate in play_rates:
+                play_rates.remove(sample_rate)
+            play_rates.insert(0, sample_rate)
+            for play_rate in play_rates:
+             resampled = _resample(processed, sample_rate, play_rate)
+             for channels in [c for c in (2, 1) if c <= max_out] or [1]:
+                for dtype in ("float32", "int16"):
+                    if channels == 2:
+                        data = np.column_stack(
+                            [resampled, resampled]).astype(np.float32)
+                    else:
+                        data = np.asarray(
+                            resampled, dtype=np.float32).reshape(-1, 1)
+                    if dtype == "int16":
+                        data = (np.clip(data, -1.0, 1.0) *
+                                32767.0).astype(np.int16)
+                    try:
+                        if hasattr(sd, "check_output_settings"):
+                            sd.check_output_settings(
+                                device=out_dev, channels=channels,
+                                dtype=dtype, samplerate=play_rate)
+                        sd.play(data, samplerate=play_rate,
+                                device=out_dev)
+                        sd.wait()
+                        return
+                    except Exception as exc:
+                        errors.append(
+                            f"wyjście={out_dev}, {play_rate} Hz, "
+                            f"kanały={channels}, {dtype}: {exc}")
+                        try:
+                            sd.stop()
+                        except Exception:
+                            pass
+        exc = RuntimeError(
+            "Nie udało się odtworzyć testu. Ostatnie błędy:\n" +
+            "\n".join(errors[-20:]))
+        log_error("TEST GŁOSU: odtwarzanie nie zadziałało", exc)
+        raise AudioStartError(friendly_audio_error(
+            exc, "odtworzyć testu głosu w słuchawkach"))
+
+    def test_voice(self, input_device, output_device, on_status=None,
+                   sd=None):
+        """Nagrywa kilka sekund, przetwarza głosem i odtwarza po pauzie."""
+        if sd is None:
+            sd = load_sounddevice()
+        if sd is None:
+            exc = RuntimeError("Brak biblioteki audio (sounddevice).")
+            log_error("TEST GŁOSU bez biblioteki sounddevice", exc)
+            raise AudioStartError(friendly_audio_error(
+                exc, "przetestować głosu — użyj gotowego BananVoice.exe"))
         if on_status is not None:
-            on_status("🎙️ Mów teraz do mikrofonu…")
-        frames = int(TEST_SECONDS * self.sample_rate)
-        recorded = sd.rec(frames, samplerate=self.sample_rate, channels=1,
-                          dtype="float32", device=input_device)
-        sd.wait()
+            on_status("🎙️ TEST: mów do mikrofonu przez kilka sekund")
+        recorded, sample_rate = self._record_once(
+            sd, input_device, on_status=on_status)
+        self._set_sample_rate(sample_rate)
+        if on_status is not None:
+            on_status("⏳ Zmieniam głos… zaraz usłyszysz siebie")
         processed = process_test_voice(
-            recorded[:, 0], self.effect.effect,
+            recorded, self.effect.effect,
             self.effect.pitch_semitones, self.effect.echo_amount,
-            self.sample_rate)
-        if on_status is not None:
-            on_status("⏳ Zaraz usłyszysz swój głos…")
+            sample_rate)
         time.sleep(TEST_DELAY)
         if on_status is not None:
             on_status("🔊 Słuchaj — to Twój zmieniony głos!")
-        stereo = np.column_stack([processed, processed]).astype(np.float32)
-        sd.play(stereo, samplerate=self.sample_rate, device=output_device)
-        sd.wait()
+        self._play_once(sd, processed, sample_rate, output_device,
+                        on_status=on_status)
         if on_status is not None:
             on_status("✅ Test gotowy — możesz mówić dalej")
 
@@ -459,6 +850,9 @@ class AudioEngine:
         if self.stream is not None:
             try:
                 self.stream.stop()
+            except Exception as exc:
+                log_error("Błąd przy zatrzymywaniu strumienia audio", exc)
+            try:
                 self.stream.close()
             except Exception:
                 pass
@@ -563,12 +957,44 @@ def run_gui():
             self.selected_fg = selected_fg
             self.selected = False
             self._hovering = False
+            self._pressed = False
+            self.configure(takefocus=1)
             self.bind("<Configure>", lambda _e: self._draw())
             self.bind("<Enter>", self._on_enter)
             self.bind("<Leave>", self._on_leave)
-            self.bind("<Button-1>", lambda _e: self.command())
-            self.bind("<ButtonPress-1>", lambda _e: self._draw(pressed=True))
-            self.bind("<ButtonRelease-1>", lambda _e: self._draw())
+            # UWAGA: <Button-1> i <ButtonPress-1> to w Tk ten sam event.
+            # Wcześniej drugie bind() nadpisywało pierwsze, więc klik
+            # tylko rysował przycisk i komenda nigdy się nie wykonywała
+            # (START, TESTUJ GŁOS i głosy „nie reagowały”).
+            self.bind("<ButtonPress-1>", self._on_press)
+            self.bind("<ButtonRelease-1>", self._on_release)
+            self.bind("<Return>", lambda _e: self._invoke())
+            self.bind("<space>", lambda _e: self._invoke())
+
+        def _on_press(self, _event):
+            self._pressed = True
+            self.focus_set()
+            self._draw(pressed=True)
+
+        def _on_release(self, event):
+            was_pressed = self._pressed
+            self._pressed = False
+            self._draw()
+            inside = (0 <= event.x <= self.winfo_width() and
+                      0 <= event.y <= self.winfo_height())
+            if was_pressed and inside:
+                self._invoke()
+
+        def _invoke(self):
+            try:
+                self.command()
+            except Exception as exc:
+                log_error(f"Błąd przycisku „{self.text}”", exc)
+                handler = getattr(self, "on_command_error", None)
+                if handler is not None:
+                    handler(self.text, exc)
+                else:
+                    raise
 
         def _on_enter(self, _event):
             self._hovering = True
@@ -738,8 +1164,21 @@ def run_gui():
         scrollregion=scroll_canvas.bbox("all")))
     scroll_canvas.bind("<Configure>", lambda e: scroll_canvas.itemconfigure(
         content_window, width=e.width))
-    root.bind_all("<MouseWheel>", lambda e: scroll_canvas.yview_scroll(
-        int(-e.delta / 120), "units"))
+    def on_mousewheel(event):
+        # Nie przewijaj strony, gdy kółko działa nad listą urządzeń —
+        # inaczej wybór mikrofonu/wyjścia ucieka spod kursora.
+        try:
+            widget_class = event.widget.winfo_class()
+        except Exception:
+            widget_class = ""
+        if widget_class in ("TCombobox", "Listbox", "TScrollbar"):
+            return
+        if event.delta:
+            scroll_canvas.yview_scroll(
+                int(-event.delta / 120) or (1 if event.delta < 0 else -1),
+                "units")
+
+    root.bind_all("<MouseWheel>", on_mousewheel)
 
     # --- Status i poziom głosu ---------------------------------------------
     status_card = card(content, pady=(14, 12))
@@ -759,14 +1198,29 @@ def run_gui():
         status_canvas.create_oval(18, 17, 32, 31,
                                   fill=GREEN if status_state["on"] else RED,
                                   outline="")
-        status_canvas.create_text(44, 24, text=status_state["text"],
+        text = status_state["text"]
+        # Długie komunikaty błędów zmniejszamy, żeby zawsze było je widać.
+        size = 12
+        while size > 8 and len(text) > max(24, (width - 70) // 8):
+            size -= 1
+            if len(text) <= max(24, (width - 70) // max(6, size - 4)):
+                break
+        status_canvas.create_text(44, 24, text=text,
                                   anchor="w", fill=FG,
-                                  font=(FONT, 12, "bold"))
+                                  font=(FONT, size, "bold"))
 
     def set_status(text, on=False):
         status_state["text"] = text
         status_state["on"] = bool(on)
         draw_status()
+        root.update_idletasks()
+
+    def show_audio_error(title, message):
+        """Błąd zawsze widać w statusie i w oknie — nigdy po cichu."""
+        first = str(message).strip().splitlines()[0] if str(message).strip() \
+            else "Nieznany błąd audio"
+        set_status("❌ " + first[:110], on=False)
+        messagebox.showerror(title, str(message))
 
     status_canvas.bind("<Configure>", lambda _e: draw_status())
     meter = tk.Canvas(status_card, height=22, bg=CARD,
@@ -795,8 +1249,8 @@ def run_gui():
         root.after(0, draw)
 
     def on_error(message):
-        root.after(0, lambda: messagebox.showwarning(
-            APP_NAME, "Błąd audio:\n" + message))
+        root.after(0, lambda msg=message: show_audio_error(
+            APP_NAME, msg))
 
     engine.on_level = on_level
     engine.on_error = on_error
@@ -820,26 +1274,50 @@ def run_gui():
 
     def refresh_devices():
         nonlocal inputs, outputs
-        sd = load_sounddevice()
-        inputs, outputs = list_devices(sd)
-        def_in, def_out = default_devices(sd)
+        # Zapamiętaj wybór po nazwie, żeby odświeżenie nie przestawiało
+        # Mateuszowi mikrofonu/wyjścia na inne urządzenie.
+        old_in = input_box.get()
+        old_out = output_box.get()
+        set_status("⏳ Szukam mikrofonu i wyjścia…")
+        try:
+            sd = load_sounddevice()
+            inputs, outputs = list_devices(sd)
+            def_in, def_out = default_devices(sd)
+        except Exception as exc:
+            log_error("Odświeżanie urządzeń nie zadziałało", exc)
+            show_audio_error(APP_NAME, friendly_audio_error(
+                exc, "znaleźć urządzeń audio"))
+            return
         input_box["values"] = [name for _, name in inputs] or \
             ["(nie znaleziono mikrofonu)"]
         output_box["values"] = [name for _, name in outputs] or \
             ["(nie znaleziono wyjścia)"]
-        for box, devices, default in ((input_box, inputs, def_in),
-                                      (output_box, outputs, def_out)):
+        for box, devices, default, old_name in (
+                (input_box, inputs, def_in, old_in),
+                (output_box, outputs, def_out, old_out)):
             index = 0
-            for pos, (dev_id, _name) in enumerate(devices):
-                if dev_id == default:
+            for pos, (dev_id, name) in enumerate(devices):
+                if name == old_name:
                     index = pos
                     break
+                if dev_id == default:
+                    index = pos
             if devices:
                 box.current(index)
+        log_error("Urządzenia audio", details=(
+            f"Wejścia: {inputs}\nWyjścia: {outputs}\n"
+            f"Domyślne: wejście={def_in}, wyjście={def_out}"))
         if sd is None:
-            set_status("Brak biblioteki audio — użyj gotowego exe")
+            set_status("❌ Brak biblioteki audio — użyj gotowego exe")
         elif not inputs:
-            set_status("Nie znaleziono mikrofonu — podłącz i odśwież")
+            set_status("❌ Nie znaleziono mikrofonu — podłącz i odśwież")
+        elif not outputs:
+            set_status("❌ Nie znaleziono wyjścia — podłącz słuchawki")
+        elif engine.running:
+            set_status("WŁĄCZONY — mów do mikrofonu 🎙️", on=True)
+        else:
+            label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
+            set_status(f"WYŁĄCZONY — głos: {label}, kliknij START")
 
     refresh_btn = RoundedButton(dev_frame, "↻  Odśwież urządzenia",
                                 refresh_devices, font_size=10, height=38)
@@ -862,6 +1340,12 @@ def run_gui():
         engine.effect.set_effect(key)
         for name, btn in effect_buttons.items():
             btn.set_selected(name == key)
+        label = dict(EFFECTS).get(key, key)
+        if engine.running:
+            set_status(f"WŁĄCZONY — głos: {label} 🎙️", on=True)
+        else:
+            set_status(f"WYŁĄCZONY — wybrano głos: {label}, kliknij START")
+        root.update_idletasks()
 
     for i, (key, label) in enumerate(EFFECTS):
         btn = RoundedButton(effect_frame, label,
@@ -923,72 +1407,130 @@ def run_gui():
             return devices[pos][0]
         return None
 
+    busy = {"start": False, "test": False}
+
     def toggle_start():
+        # Klik ZAWSZE coś robi: od razu zmienia status/przycisk, a próby
+        # audio idą w tle, więc okno nie zamarza i widać postęp.
+        if busy["start"]:
+            set_status("⏳ URUCHAMIAM… poczekaj chwilę")
+            return
         if engine.running:
             if engine.recording:
                 toggle_record()
             engine.stop()
             start_btn.set_text("▶   START")
             start_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
-            set_status("WYŁĄCZONY")
+            label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
+            set_status(f"WYŁĄCZONY — głos: {label}, kliknij START")
             meter_level["value"] = 0.0
             draw_meter()
             return
         input_dev = selected_device(input_box, inputs)
         output_dev = selected_device(output_box, outputs)
         if input_dev is None:
-            messagebox.showwarning(
-                APP_NAME, "Nie wybrano mikrofonu.\n"
-                "Podłącz mikrofon i kliknij „Odśwież urządzenia”.")
+            msg = ("Nie wybrano mikrofonu.\nPodłącz mikrofon i kliknij "
+                   "„Odśwież urządzenia”.")
+            log_error("START bez mikrofonu", details=msg)
+            show_audio_error(APP_NAME, msg)
             return
         if output_dev is None:
-            messagebox.showwarning(APP_NAME, "Nie wybrano wyjścia dźwięku.")
+            msg = ("Nie wybrano wyjścia dźwięku.\nPodłącz słuchawki albo "
+                   "wybierz CABLE Input i kliknij „Odśwież urządzenia”.")
+            log_error("START bez wyjścia", details=msg)
+            show_audio_error(APP_NAME, msg)
             return
-        try:
-            engine.start(input_dev, output_dev)
-        except Exception as exc:
-            messagebox.showerror(
-                APP_NAME,
-                "Nie udało się uruchomić audio:\n" + str(exc) +
-                "\n\nSpróbuj innego mikrofonu/wyjścia. Jeśli wyjściem jest "
-                "CABLE Input, upewnij się, że VB-CABLE jest zainstalowany "
-                "i zrestartuj komputer po instalacji.")
-            return
-        start_btn.set_text("■   STOP")
-        start_btn.set_colors(RED, "#ffffff", "#ff7b8b")
+        busy["start"] = True
+        start_btn.set_text("⏳  URUCHAMIAM…")
+        start_btn.set_colors(ACCENT, "#3a2d00", "#ffe45c")
+        set_status("⏳ URUCHAMIAM… próbuję ustawień mikrofonu")
         out_name = output_box.get()
-        if "CABLE" in out_name.upper():
-            set_status("WŁĄCZONY — głos idzie do wirtualnego kabla", on=True)
-        else:
-            set_status("WŁĄCZONY — mów do mikrofonu 🎙️", on=True)
+        in_name = input_box.get()
+        log_error("Kliknięto START", details=(
+            f"Mikrofon: {input_dev} {in_name}\n"
+            f"Wyjście: {output_dev} {out_name}\n"
+            f"Głos: {effect_var.get()}"))
+
+        def progress(text):
+            root.after(0, lambda msg=text: set_status(msg, on=True))
+
+        def work():
+            try:
+                engine.start(input_dev, output_dev, on_status=progress)
+            except Exception as exc:
+                message = str(exc)
+                log_error("START nie zadziałał", exc)
+                def fail(msg=message):
+                    busy["start"] = False
+                    start_btn.set_text("▶   START")
+                    start_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
+                    show_audio_error(APP_NAME, msg)
+                root.after(0, fail)
+                return
+            def ok():
+                busy["start"] = False
+                start_btn.set_text("■   STOP")
+                start_btn.set_colors(RED, "#ffffff", "#ff7b8b")
+                label = dict(EFFECTS).get(
+                    effect_var.get(), effect_var.get())
+                if "CABLE" in out_name.upper():
+                    set_status(
+                        f"WŁĄCZONY — {label}, głos idzie do kabla",
+                        on=True)
+                else:
+                    set_status(
+                        f"WŁĄCZONY — {label}, mów do mikrofonu 🎙️",
+                        on=True)
+            root.after(0, ok)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def toggle_test():
-        if engine.running:
-            messagebox.showwarning(
-                APP_NAME, "Najpierw kliknij STOP, potem TESTUJ GŁOS.")
+        if busy["test"]:
+            set_status("⏳ TEST trwa… mów albo poczekaj na odtworzenie",
+                       on=True)
+            return
+        if engine.running or busy["start"]:
+            msg = "Najpierw kliknij STOP, potem TESTUJ GŁOS."
+            set_status("⚠️ " + msg, on=True)
+            messagebox.showwarning(APP_NAME, msg)
             return
         input_dev = selected_device(input_box, inputs)
         output_dev = selected_device(output_box, outputs)
         if input_dev is None or output_dev is None:
-            messagebox.showwarning(
-                APP_NAME, "Wybierz mikrofon i wyjście (słuchawki).")
+            msg = ("Wybierz mikrofon i wyjście (słuchawki), potem kliknij "
+                   "„Odśwież urządzenia” i TESTUJ GŁOS jeszcze raz.")
+            log_error("TEST GŁOSU bez urządzeń", details=msg)
+            show_audio_error(APP_NAME, msg)
             return
+        busy["test"] = True
         test_btn.set_text("🎙️  Mów teraz…")
-        set_status("🎙️ TEST: mów do mikrofonu przez kilka sekund", on=True)
+        label = dict(EFFECTS).get(effect_var.get(), effect_var.get())
+        set_status(
+            f"🎙️ TEST ({label}): mów do mikrofonu przez kilka sekund",
+            on=True)
+        log_error("Kliknięto TESTUJ GŁOS", details=(
+            f"Mikrofon: {input_dev} {input_box.get()}\n"
+            f"Wyjście: {output_dev} {output_box.get()}\n"
+            f"Głos: {effect_var.get()}"))
 
         def work():
             try:
                 engine.test_voice(
                     input_dev, output_dev,
                     on_status=lambda text: root.after(
-                        0, lambda: set_status(text, on=True)))
+                        0, lambda msg=text: set_status(msg, on=True)))
             except Exception as exc:
-                root.after(0, lambda: messagebox.showerror(
-                    APP_NAME, "Test głosu nie zadziałał:\n" + str(exc)))
-                root.after(0, lambda: set_status("WYŁĄCZONY"))
+                message = str(exc)
+                log_error("TEST GŁOSU nie zadziałał", exc)
+                root.after(0, lambda msg=message: show_audio_error(
+                    APP_NAME, msg))
             finally:
-                root.after(0, lambda: test_btn.set_text(
-                    "🎧  TESTUJ GŁOS — mów, a usłyszysz siebie"))
+                def done():
+                    busy["test"] = False
+                    test_btn.set_text(
+                        "🎧  TESTUJ GŁOS — mów, a usłyszysz siebie")
+                root.after(0, done)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1039,6 +1581,16 @@ def run_gui():
     cable_btn.pack(anchor="e", padx=14, pady=(7, 12))
     cable_btn.configure(width=220)
 
+    # Każdy przycisk zgłasza błąd w statusie i oknie, nigdy po cichu.
+    def button_error(text, exc):
+        show_audio_error(APP_NAME, friendly_audio_error(
+            exc, f"wykonać akcji „{text}”"))
+
+    for btn in ([refresh_btn, start_btn, record_btn, test_btn, cable_btn] +
+                list(effect_buttons.values())):
+        btn.on_command_error = button_error
+        tk.Misc.lift(btn)
+
     def on_close():
         engine.stop()
         root.destroy()
@@ -1061,6 +1613,10 @@ def _zero_crossings(x):
 
 
 def self_test():
+    # Log self-testu idzie do pliku tymczasowego, nie obok aplikacji.
+    os.environ.setdefault(
+        "BANANVOICE_LOG",
+        os.path.join(tempfile.gettempdir(), "bananvoice-selftest-log.txt"))
     sr = SAMPLE_RATE
     t = np.arange(sr) / sr
     voice = (0.5 * np.sin(2 * np.pi * 180 * t)
@@ -1139,7 +1695,6 @@ def self_test():
         assert float(np.max(np.abs(out))) < 0.02, key
 
     # Zapis WAV i odczyt nagłówka.
-    import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "test.wav")
         write_wav(path, results["normalny"][:sr // 2], sr)
@@ -1168,6 +1723,112 @@ def self_test():
     assert np.all(np.isfinite(tested))
     assert float(np.max(np.abs(tested))) <= 1.0
     assert float(np.mean(np.abs(tested[:sr] - voice))) > 0.05
+
+    # Silnik audio: Realtek odrzuca 44100 Hz, przyjmuje 48000 Hz.
+    # START ma sam spróbować kolejnych ustawień i zadziałać.
+    class FakeStream:
+        active = True
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            if kwargs.get("samplerate") != 48000:
+                raise RuntimeError("Invalid sample rate")
+            if kwargs.get("channels") == (2, 1):
+                raise RuntimeError("Invalid channels")
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            pass
+
+    class FakeSD:
+        Stream = FakeStream
+
+        @staticmethod
+        def query_devices(device=None):
+            devices = [
+                {"name": "Microphone Array (Realtek Audio)",
+                 "max_input_channels": 2, "max_output_channels": 0,
+                 "default_samplerate": 48000, "hostapi": 0},
+                {"name": "Speakers/Headphones (Realtek)",
+                 "max_input_channels": 0, "max_output_channels": 2,
+                 "default_samplerate": 48000, "hostapi": 0},
+            ]
+            return devices if device is None else devices[device]
+
+        @staticmethod
+        def query_hostapis(_index):
+            return {"name": "Windows WASAPI"}
+
+        @staticmethod
+        def check_input_settings(**kwargs):
+            if kwargs.get("samplerate") != 48000:
+                raise RuntimeError("Invalid sample rate")
+
+        @staticmethod
+        def check_output_settings(**kwargs):
+            if kwargs.get("samplerate") != 48000:
+                raise RuntimeError("Invalid sample rate")
+
+        @staticmethod
+        def rec(frames, samplerate, channels, dtype, device):
+            if samplerate != 48000:
+                raise RuntimeError("Invalid sample rate")
+            base = np.resize(voice, frames)
+            data = np.tile(base.reshape(-1, 1), (1, channels))
+            if dtype == "int16":
+                return (data * 32767).astype(np.int16)
+            return data.astype(np.float32)
+
+        @staticmethod
+        def play(data, samplerate, device):
+            assert samplerate == 48000
+            assert len(data) > 0
+
+        @staticmethod
+        def wait():
+            pass
+
+        @staticmethod
+        def stop():
+            pass
+
+    fake = FakeSD()
+    rates = candidate_sample_rates(fake, 0, 1)
+    assert rates[:3] == [48000, 44100, 32000], rates
+    assert 16000 in rates
+    engine = AudioEngine()
+    engine.effect.set_effect("hacker")
+    label = engine.start(0, 1, sd=fake)
+    assert engine.running and engine.sample_rate == 48000, label
+    assert engine.effect.effect == "hacker"
+    engine.stop()
+    assert not engine.running
+    # TEST GŁOSU na fałszywym Realteku też ma przejść.
+    statuses = []
+    engine.test_voice(0, 1, on_status=statuses.append, sd=fake)
+    assert any("TEST" in text for text in statuses), statuses
+    assert any("Test gotowy" in text for text in statuses), statuses
+
+    # Gdy wszystko pada, błąd ma być po polsku i wskazywać log.
+    class BrokenSD(FakeSD):
+        @staticmethod
+        def check_input_settings(**kwargs):
+            raise RuntimeError("Device unavailable: microphone busy")
+
+    try:
+        AudioEngine().start(0, 1, sd=BrokenSD())
+        raise AssertionError("START powinien zgłosić błąd")
+    except AudioStartError as exc:
+        message = str(exc)
+        assert "Nie udało się uruchomić audio" in message
+        assert "log" in message.lower() and ".txt" in message
+    assert "Mikrofon" in friendly_audio_error(
+        RuntimeError("Permission denied"), "uruchomić audio")
 
     # Lista urządzeń nie może crashować bez sounddevice/mikrofonu.
     inputs, outputs = list_devices()

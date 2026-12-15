@@ -38,7 +38,26 @@ Pobierz **BananVoice.exe** z Releases v1.0 i uruchom. Nie trzeba nic instalować
 6. Przycisk **● Nagrywaj WAV** nagrywa zmieniony głos do pliku `.wav`.
 
 Zmiana głosu jest płynna (crossfade), a małe bloki audio sprawiają,
-że głos słychać od razu, bez zacinania.
+że głos słychać od razu, bez zacinania. Głos (np. **Hacker**) możesz
+wybrać jeszcze przed START — przycisk od razu się zaznacza i świeci.
+
+## Gdy START albo TEST GŁOSU zgłosi błąd
+
+BananVoice sam próbuje różnych ustawień karty dźwiękowej: częstotliwości
+48000, 44100, 32000, 22050 i 16000 Hz, różnych kanałów i formatów,
+a na końcu domyślnych urządzeń Windows. Status zawsze pokazuje postęp
+albo błąd po polsku, a szczegóły zapisują się do pliku
+**`bananvoice-log.txt`** obok `BananVoice.exe`.
+
+Jeśli dalej nie działa:
+
+1. Zamknij Discord/grę/przeglądarkę, które mogą trzymać mikrofon.
+2. Sprawdź w Windows: **Ustawienia → Prywatność i zabezpieczenia →
+   Mikrofon** — aplikacje muszą mieć dostęp do mikrofonu.
+3. Kliknij **Odśwież urządzenia** i wybierz mikrofon/wyjście jeszcze raz
+   (ten sam Realtek może występować kilka razy, np. WASAPI i MME —
+   spróbuj innego wariantu z listy).
+4. Wyślij plik `bananvoice-log.txt` osobie, która pomaga Ci naprawić błąd.
 
 ## Discord i gry — potrzebny VB-CABLE
 
