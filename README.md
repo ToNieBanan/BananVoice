@@ -31,8 +31,10 @@ Pobierz **BananVoice.exe** z Releases v1.0 i uruchom. Nie trzeba nic instalować
    - 👽 **Kosmita**
    - 🙂 **Normalny**
 4. Suwakami ustaw **wysokość głosu** (−12…+12 półtonów) i **echo**.
-5. Zaznacz **„Słyszę siebie w słuchawkach”**, jeśli chcesz słyszeć swój
-   zmieniony głos. Używaj słuchawek, żeby nie było sprzężenia.
+5. Przycisk **🎧 TESTUJ GŁOS** — mówisz do mikrofonu przez kilka sekund,
+   a po 1–2 sekundach słyszysz w słuchawkach to, co powiedziałeś,
+   wybranym głosem i z ustawionym echem. Najpierw kliknij STOP,
+   jeśli modulator działa na żywo.
 6. Przycisk **● Nagrywaj WAV** nagrywa zmieniony głos do pliku `.wav`.
 
 Zmiana głosu jest płynna (crossfade), a małe bloki audio sprawiają,

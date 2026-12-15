@@ -26,6 +26,8 @@ import numpy as np
 APP_NAME = "BananVoice"
 SAMPLE_RATE = 44100
 BLOCK = 512  # mały blok = płynnie, bez zacinania
+TEST_SECONDS = 4.0  # ile sekund nagrywa TEST GŁOSU
+TEST_DELAY = 1.5    # pauza przed odtworzeniem testu (1-2 s)
 
 EFFECTS = [
     ("hacker", "🕶️ Hacker"),
@@ -355,34 +357,44 @@ def write_wav(path, samples, sample_rate=SAMPLE_RATE):
     return path
 
 
+
+def process_test_voice(samples, effect_key, pitch_semitones=0.0,
+                       echo_amount=0.35, sample_rate=SAMPLE_RATE):
+    """Przetwarza nagranie testowe wybranym głosem (jak na żywo)."""
+    fx = VoiceEffect(sample_rate)
+    fx.set_effect(effect_key)
+    fx.set_pitch_semitones(pitch_semitones)
+    fx.set_echo_amount(echo_amount)
+    x = np.asarray(samples, dtype=np.float32).reshape(-1)
+    # Krótki ogon ciszy, żeby echo zdążyło wybrzmieć.
+    x = np.concatenate([x, np.zeros(int(sample_rate * 0.5),
+                                    dtype=np.float32)])
+    out = [fx.process(x[i:i + BLOCK]) for i in range(0, len(x), BLOCK)]
+    return np.concatenate(out) if out else np.zeros(0, dtype=np.float32)
+
 # --------------------------------------------------------------------------
 # Silnik audio na żywo
 # --------------------------------------------------------------------------
 class AudioEngine:
-    """Strumień mikrofon -> efekt -> wyjście (+ odsłuch i nagrywanie)."""
+    """Strumień mikrofon -> efekt -> wyjście (+ nagrywanie)."""
 
     def __init__(self, on_level=None, on_error=None):
         self.effect = VoiceEffect()
         self.on_level = on_level
         self.on_error = on_error
         self.stream = None
-        self.monitor_stream = None
         self.running = False
-        self.monitor = True
-        self._monitor_queue = []
-        self._lock = threading.Lock()
         self.recording = False
         self._recorded = []
         self.sample_rate = SAMPLE_RATE
 
-    def start(self, input_device, output_device, monitor_device=None):
+    def start(self, input_device, output_device):
         sd = load_sounddevice()
         if sd is None:
             raise RuntimeError(
                 "Brak biblioteki audio (sounddevice). "
                 "Zainstaluj ją albo użyj gotowego BananVoice.exe.")
         self.stop()
-        self._monitor_queue = []
         errors = []
 
         def callback(indata, outdata, frames, time_info, status):
@@ -392,11 +404,6 @@ class AudioEngine:
                 outdata[:, 0] = processed
                 if outdata.shape[1] > 1:
                     outdata[:, 1] = processed
-                if self.monitor and self.monitor_stream is not None:
-                    with self._lock:
-                        self._monitor_queue.append(processed.copy())
-                        if len(self._monitor_queue) > 48:
-                            self._monitor_queue.pop(0)
                 if self.recording:
                     self._recorded.append(processed.copy())
                 if self.on_level is not None:
@@ -409,30 +416,6 @@ class AudioEngine:
                     if self.on_error is not None:
                         self.on_error(str(exc))
 
-        def monitor_callback(outdata, frames, time_info, status):
-            block = None
-            with self._lock:
-                if self._monitor_queue:
-                    block = self._monitor_queue.pop(0)
-            if block is None or len(block) != frames:
-                outdata[:] = 0
-                return
-            outdata[:, 0] = block
-            if outdata.shape[1] > 1:
-                outdata[:, 1] = block
-
-        # Najpierw odsłuch (słuchawki), potem główny strumień.
-        if self.monitor and monitor_device is not None \
-                and monitor_device != output_device:
-            try:
-                self.monitor_stream = sd.OutputStream(
-                    device=monitor_device, samplerate=self.sample_rate,
-                    blocksize=BLOCK, channels=2, dtype="float32",
-                    callback=monitor_callback)
-                self.monitor_stream.start()
-            except Exception:
-                self.monitor_stream = None
-
         try:
             self.stream = sd.Stream(
                 device=(input_device, output_device),
@@ -444,16 +427,42 @@ class AudioEngine:
             raise
         self.running = True
 
+    def test_voice(self, input_device, output_device, on_status=None):
+        """Nagrywa kilka sekund, przetwarza głosem i odtwarza po pauzie."""
+        sd = load_sounddevice()
+        if sd is None:
+            raise RuntimeError(
+                "Brak biblioteki audio (sounddevice). "
+                "Zainstaluj ją albo użyj gotowego BananVoice.exe.")
+        if on_status is not None:
+            on_status("🎙️ Mów teraz do mikrofonu…")
+        frames = int(TEST_SECONDS * self.sample_rate)
+        recorded = sd.rec(frames, samplerate=self.sample_rate, channels=1,
+                          dtype="float32", device=input_device)
+        sd.wait()
+        processed = process_test_voice(
+            recorded[:, 0], self.effect.effect,
+            self.effect.pitch_semitones, self.effect.echo_amount,
+            self.sample_rate)
+        if on_status is not None:
+            on_status("⏳ Zaraz usłyszysz swój głos…")
+        time.sleep(TEST_DELAY)
+        if on_status is not None:
+            on_status("🔊 Słuchaj — to Twój zmieniony głos!")
+        stereo = np.column_stack([processed, processed]).astype(np.float32)
+        sd.play(stereo, samplerate=self.sample_rate, device=output_device)
+        sd.wait()
+        if on_status is not None:
+            on_status("✅ Test gotowy — możesz mówić dalej")
+
     def stop(self):
-        for stream in (self.stream, self.monitor_stream):
-            if stream is not None:
-                try:
-                    stream.stop()
-                    stream.close()
-                except Exception:
-                    pass
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception:
+                pass
         self.stream = None
-        self.monitor_stream = None
         self.running = False
 
     def start_recording(self):
@@ -891,35 +900,6 @@ def run_gui():
                                "bez echa", "dużo echa")
     echo_slider.pack(fill="x", padx=10, pady=(0, 8))
 
-    # Przełącznik odsłuchu.
-    monitor_var = tk.BooleanVar(value=True)
-    monitor_row = tk.Frame(slider_card, bg=CARD)
-    monitor_row.pack(fill="x", padx=16, pady=(0, 12))
-    monitor_switch = tk.Canvas(monitor_row, width=58, height=32, bg=CARD,
-                               highlightthickness=0, cursor="hand2")
-    monitor_switch.pack(side="left")
-
-    def draw_monitor():
-        monitor_switch.delete("all")
-        on = bool(monitor_var.get())
-        rounded_rect(monitor_switch, 1, 3, 57, 29, 13,
-                     fill=GREEN if on else "#11163a", outline=CARD_EDGE)
-        knob_x = 42 if on else 16
-        monitor_switch.create_oval(knob_x - 11, 5, knob_x + 11, 27,
-                                   fill="#ffffff", outline="")
-
-    def toggle_monitor(_event=None):
-        monitor_var.set(not monitor_var.get())
-        draw_monitor()
-
-    monitor_switch.bind("<Button-1>", toggle_monitor)
-    monitor_text = tk.Label(
-        monitor_row, text="  Słyszę siebie w słuchawkach (odsłuch)",
-        bg=CARD, fg=FG, font=(FONT, 11), cursor="hand2")
-    monitor_text.pack(side="left")
-    monitor_text.bind("<Button-1>", toggle_monitor)
-    draw_monitor()
-
     # --- START / nagrywanie --------------------------------------------------
     buttons = tk.Frame(content, bg=BG)
     buttons.pack(fill="x", padx=20, pady=(0, 12))
@@ -930,6 +910,12 @@ def run_gui():
                                font_size=12, height=66)
     start_btn.pack(side="left", expand=True, fill="x", padx=(0, 6))
     record_btn.pack(side="left", expand=True, fill="x", padx=(6, 0))
+    test_row = tk.Frame(content, bg=BG)
+    test_row.pack(fill="x", padx=20, pady=(0, 12))
+    test_btn = RoundedButton(test_row, "🎧  TESTUJ GŁOS — mów, a usłyszysz siebie",
+                             lambda: None, fill=ACCENT, hover="#ffe45c",
+                             fg="#3a2d00", font_size=13, height=58)
+    test_btn.pack(fill="x")
 
     def selected_device(box, devices):
         pos = box.current()
@@ -958,10 +944,8 @@ def run_gui():
         if output_dev is None:
             messagebox.showwarning(APP_NAME, "Nie wybrano wyjścia dźwięku.")
             return
-        engine.monitor = bool(monitor_var.get())
-        _def_in, def_out = default_devices()
         try:
-            engine.start(input_dev, output_dev, monitor_device=def_out)
+            engine.start(input_dev, output_dev)
         except Exception as exc:
             messagebox.showerror(
                 APP_NAME,
@@ -977,6 +961,36 @@ def run_gui():
             set_status("WŁĄCZONY — głos idzie do wirtualnego kabla", on=True)
         else:
             set_status("WŁĄCZONY — mów do mikrofonu 🎙️", on=True)
+
+    def toggle_test():
+        if engine.running:
+            messagebox.showwarning(
+                APP_NAME, "Najpierw kliknij STOP, potem TESTUJ GŁOS.")
+            return
+        input_dev = selected_device(input_box, inputs)
+        output_dev = selected_device(output_box, outputs)
+        if input_dev is None or output_dev is None:
+            messagebox.showwarning(
+                APP_NAME, "Wybierz mikrofon i wyjście (słuchawki).")
+            return
+        test_btn.set_text("🎙️  Mów teraz…")
+        set_status("🎙️ TEST: mów do mikrofonu przez kilka sekund", on=True)
+
+        def work():
+            try:
+                engine.test_voice(
+                    input_dev, output_dev,
+                    on_status=lambda text: root.after(
+                        0, lambda: set_status(text, on=True)))
+            except Exception as exc:
+                root.after(0, lambda: messagebox.showerror(
+                    APP_NAME, "Test głosu nie zadziałał:\n" + str(exc)))
+                root.after(0, lambda: set_status("WYŁĄCZONY"))
+            finally:
+                root.after(0, lambda: test_btn.set_text(
+                    "🎧  TESTUJ GŁOS — mów, a usłyszysz siebie"))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def toggle_record():
         if engine.recording:
@@ -1003,6 +1017,7 @@ def run_gui():
 
     start_btn.command = toggle_start
     record_btn.command = toggle_record
+    test_btn.command = toggle_test
 
     # --- Instrukcja Discord / gry --------------------------------------------
     info_frame = card(content, pady=(0, 14))
@@ -1144,6 +1159,15 @@ def self_test():
                             for s in range(split, sr, BLOCK)])
     joined = np.concatenate([before, after])
     assert float(np.max(np.abs(np.diff(joined)))) < 0.35
+
+    # TEST GŁOSU: nagranie przetworzone wybranym głosem + ogon echa.
+    assert 1.0 <= TEST_DELAY <= 2.0
+    assert TEST_SECONDS >= 3.0
+    tested = process_test_voice(voice, "hacker", 0.0, 0.4, sr)
+    assert len(tested) == len(voice) + sr // 2
+    assert np.all(np.isfinite(tested))
+    assert float(np.max(np.abs(tested))) <= 1.0
+    assert float(np.mean(np.abs(tested[:sr] - voice))) > 0.05
 
     # Lista urządzeń nie może crashować bez sounddevice/mikrofonu.
     inputs, outputs = list_devices()

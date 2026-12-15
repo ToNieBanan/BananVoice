@@ -3,7 +3,7 @@
 from PIL import Image, ImageDraw, ImageFont
 
 S = 2  # skala renderowania względem okna 640x920
-W, H = 640 * S, 1140 * S
+W, H = 640 * S, 1174 * S
 BG = "#0d1026"
 CARD = "#1d2147"
 EDGE = "#343a75"
@@ -169,8 +169,8 @@ def main():
                  fill=DARK_TEXT if selected else FG, emoji=emoji,
                  emoji_size=24, gap=6)
 
-    # Suwaki i odsłuch.
-    card(draw, 714, 902)
+    # Suwaki.
+    card(draw, 714, 858)
     draw.text(xy(62, 728), "Wysokość głosu: +0 półtonów",
               font=font(11, True), fill=FG)
     img.alpha_composite(emoji_image("🎚️", 20), xy(36, 726))
@@ -178,25 +178,25 @@ def main():
     draw.text(xy(62, 790), "Echo: 35%", font=font(11, True), fill=FG)
     img.alpha_composite(emoji_image("🔁", 20), xy(36, 788))
     slider(draw, 818, 0.41, "bez echa", "dużo echa")
-    # Przełącznik odsłuchu.
-    rounded(draw, (36, 856, 94, 888), 16, fill=GREEN, outline=EDGE, width=S)
-    draw.ellipse(box(68, 859, 91, 885), fill="#ffffff")
-    draw.text(xy(104, 862), "Słyszę siebie w słuchawkach (odsłuch)",
-              font=font(11), fill=FG)
-
     # START i nagrywanie.
-    rounded(draw, (20, 914, 314, 980), 20, fill=GREEN, outline=ACCENT,
+    rounded(draw, (20, 870, 314, 936), 20, fill=GREEN, outline=ACCENT,
             width=2 * S)
-    centered(draw, img, 167, 932, "▶   START", font(18, True),
+    centered(draw, img, 167, 888, "▶   START", font(18, True),
              fill=DARK_TEXT)
-    rounded(draw, (326, 914, 620, 980), 20, fill=BUTTON, outline=EDGE,
+    rounded(draw, (326, 870, 620, 936), 20, fill=BUTTON, outline=EDGE,
              width=S)
-    centered(draw, img, 473, 935, "●  Nagrywaj WAV", font(12, True))
+    centered(draw, img, 473, 891, "●  Nagrywaj WAV", font(12, True))
+
+    # TEST GŁOSU.
+    rounded(draw, (20, 948, 620, 1006), 20, fill=ACCENT, outline=EDGE,
+            width=S)
+    centered(draw, img, 320, 965, "TESTUJ GŁOS — mów, a usłyszysz siebie",
+             font(13, True), fill="#3a2d00", emoji="🎧", emoji_size=24)
 
     # Instrukcja VB-CABLE.
-    card(draw, 992, 1124)
-    img.alpha_composite(emoji_image("🎧", 20), xy(34, 1004))
-    draw.text(xy(60, 1006), "Discord i gry — VB-CABLE",
+    card(draw, 1026, 1158)
+    img.alpha_composite(emoji_image("🎧", 20), xy(34, 1038))
+    draw.text(xy(60, 1040), "Discord i gry — VB-CABLE",
               font=font(11, True), fill=ACCENT)
     info = [
         "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.",
@@ -205,11 +205,11 @@ def main():
         "Używaj słuchawek, żeby nie było sprzężenia.",
     ]
     for i, line in enumerate(info):
-        draw.text(xy(34, 1032 + i * 17), line, font=font(10),
+        draw.text(xy(34, 1066 + i * 17), line, font=font(10),
                   fill="#e8eaff")
-    rounded(draw, (386, 1100 - 16, 606, 1118), 12, fill=BUTTON,
+    rounded(draw, (386, 1134 - 16, 606, 1152), 12, fill=BUTTON,
             outline=EDGE, width=S)
-    centered(draw, img, 496, 1092, "Pobierz VB-CABLE  ↗", font(10, True))
+    centered(draw, img, 496, 1126, "Pobierz VB-CABLE  ↗", font(10, True))
 
     img.convert("RGB").save("podglad-gui.png", optimize=True)
     print("podglad-gui.png", img.size)
