@@ -3,7 +3,7 @@
 from PIL import Image, ImageDraw, ImageFont
 
 S = 2  # skala renderowania względem okna 640x920
-DY = 110  # miejsce na duży baner routingu na Discord
+DY = 150  # miejsce na baner BRAK KABLA, kreator i pasek pobierania
 W, H = 640 * S, (1174 + DY + 36) * S
 BG = "#0d1026"
 CARD = "#1d2147"
@@ -123,24 +123,31 @@ def main():
     rounded(draw, (32, 176, 608, 218), 21, fill="#451b2c",
             outline="#8a3550", width=S)
     draw.ellipse(box(50, 190, 64, 204), fill="#ff5a6e")
-    draw.text(xy(76, 186), "WYŁĄCZONY — Hacker; WYJŚCIE NA DISCORD: CABLE Input",
+    draw.text(xy(76, 186), "WYŁĄCZONY — Hacker; BRAK KABLA",
               font=font(12, True), fill=FG)
     rounded(draw, (32, 228, 608, 240), 6, fill="#11163a")
     rounded(draw, (32, 228, 190, 240), 6, fill=GREEN)
 
-    # Duży status routingu na Discord.
-    rounded(draw, (20, 264, 620, 344), 18, fill="#0d3d24",
-            outline=GREEN, width=S)
-    draw.text(xy(34, 276), "✓ WYJŚCIE NA DISCORD: CABLE Input",
-              font=font(14, True), fill=GREEN)
-    draw.text(xy(34, 304), "Gotowe. START wyśle zmieniony głos tylko do kabla.",
+    # Kreator pierwszego uruchomienia: brak kabla + ZAINSTALUJ WSZYSTKO.
+    rounded(draw, (20, 264, 620, 264 + DY - 14), 18, fill="#451b2c",
+            outline="#ff5a6e", width=S)
+    draw.text(xy(34, 276), "✕ BRAK KABLA — Discord usłyszy normalny głos!",
+              font=font(13, True), fill="#ff8fa0")
+    draw.text(xy(34, 304), "Kliknij ZAINSTALUJ WSZYSTKO: pobiorę oficjalny",
               font=font(10), fill="#e8eaff")
-    draw.text(xy(34, 322), "Nie słyszysz siebie. W Discordzie mikrofon: CABLE Output.",
+    draw.text(xy(34, 322), "VB-CABLE i uruchomię instalator jako administrator.",
+              font=font(10), fill="#e8eaff")
+    draw.text(xy(34, 340), "Potem restart, a kabel wykryję sam.",
               font=font(10), fill="#e8eaff")
     rounded(draw, (404, 278, 606, 330), 16, fill=ACCENT, outline=EDGE,
             width=S)
-    centered(draw, img, 505, 294, "Pobierz / zainstaluj VB-CABLE",
-             font(9, True), fill="#3a2d00")
+    centered(draw, img, 505, 294, "ZAINSTALUJ WSZYSTKO",
+             font(11, True), fill="#3a2d00", emoji="🚀", emoji_size=20)
+    # Pasek postępu pobierania z oficjalnej strony vb-audio.com.
+    draw.text(xy(34, 362), "Pobieranie VB-CABLE: 65%", font=font(9, True),
+              fill=FG)
+    rounded(draw, (34, 380, 606, 394), 7, fill="#11163a")
+    rounded(draw, (34, 380, 34 + int(572 * 0.65), 394), 7, fill=GREEN)
 
     # Urządzenia.
     card(draw, 264 + DY, 382 + DY)
@@ -149,7 +156,7 @@ def main():
     draw.text(xy(58, 282 + DY), "Mikrofon", font=font(11, True), fill=FG)
     draw.text(xy(58, 326 + DY), "Wyjście Discord", font=font(11, True), fill=FG)
     for y, value in [(274 + DY, "Mikrofon (Realtek Audio)"),
-                     (318 + DY, "CABLE Input (VB-Audio Virtual Cable)")]:
+                     (318 + DY, "Speakers / Headphones (Realtek)")]:
         rounded(draw, (184, y, 606, y + 34), 9, fill="#12163a",
                 outline=EDGE, width=S)
         draw.text(xy(196, y + 8), value, font=font(11), fill=FG)
@@ -220,11 +227,11 @@ def main():
     draw.text(xy(60, 1040 + DY), "Discord i gry — VB-CABLE",
               font=font(11, True), fill=ACCENT)
     info = [
-        "1. Zainstaluj VB-CABLE i zrestartuj komputer.",
-        "2. BananVoice sam ustawi Wyjście = CABLE Input. Nie słyszysz siebie.",
-        "3. Discord: Głos i wideo → Mikrofon = CABLE Output.",
-        "4. Wyłącz Krisp i anulowanie echa, jeśli efekt jest słaby.",
-        "5. Nie wybieraj w Discordzie mikrofonu Realtek.",
+        "1. Kliknij ZAINSTALUJ WSZYSTKO — pobiorę oficjalny VB-CABLE.",
+        "2. W instalatorze kliknij Install Driver, potem restart komputera.",
+        "3. Po restarcie sam wykryję kabel i ustawię CABLE Input.",
+        "4. Discord: Głos i wideo → Mikrofon = CABLE Output.",
+        "5. Wyłącz Krisp i anulowanie echa, jeśli efekt jest słaby.",
     ]
     for i, line in enumerate(info):
         draw.text(xy(34, 1066 + DY + i * 17), line, font=font(10),
@@ -232,8 +239,8 @@ def main():
     rounded(draw, (330, 1150 + DY, 606, 1184 + DY), 12, fill=ACCENT,
             outline=EDGE, width=S)
     centered(draw, img, 468, 1158 + DY,
-             "⬇  Pobierz / zainstaluj VB-CABLE  ↗", font(10, True),
-             fill="#3a2d00")
+             "ZAINSTALUJ WSZYSTKO", font(11, True),
+             fill="#3a2d00", emoji="🚀", emoji_size=20)
 
     img.convert("RGB").save("podglad-gui.png", optimize=True)
     print("podglad-gui.png", img.size)

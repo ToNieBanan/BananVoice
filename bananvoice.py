@@ -6,25 +6,35 @@ wychodzi wybranym głosem: hacker, dziecko, bardzo niski, wysoki,
 robot, demon, wiewiórka, radio, kosmita albo normalny. Echo ustawiasz
 suwakiem.
 
-Do Discorda i gier potrzebny jest wirtualny kabel VB-CABLE. BananVoice
-sam wykrywa „CABLE Input” i przy START ustawia je jako jedyne wyjście
-na żywo, więc nie słyszysz siebie na głośnikach. W Discordzie jako
-mikrofon trzeba wybrać „CABLE Output”. Bez kabla START jest blokowany,
-bo inaczej Discord dalej słyszałby normalny mikrofon.
+Do Discorda i gier potrzebny jest wirtualny kabel VB-CABLE. Jeśli go
+brakuje, przycisk „ZAINSTALUJ WSZYSTKO” pobiera oficjalną paczkę
+VB-CABLE ze strony vb-audio.com, wypakowuje ją do folderu tymczasowego
+i uruchamia instalator jako administrator. Sterownik nie jest dołączony
+do repozytorium. Po instalacji trzeba uruchomić komputer ponownie;
+BananVoice zapisuje znacznik, a po restarcie sam wykrywa „CABLE Input”,
+ustawia je jako jedyne wyjście na żywo i przypomina o „CABLE Output”
+w Discordzie. Bez kabla START jest blokowany, bo inaczej Discord dalej
+słyszałby normalny mikrofon.
 
 Uruchomienie:  python bananvoice.py
 Self-test DSP: python bananvoice.py --self-test   (bez mikrofonu)
 """
 import copy
+import ctypes
 import datetime
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 import wave
-import webbrowser
+import zipfile
 
 import numpy as np
 
@@ -34,10 +44,22 @@ BLOCK = 512  # mały blok = płynnie, bez zacinania
 TEST_SECONDS = 4.0  # ile sekund nagrywa TEST GŁOSU
 TEST_DELAY = 1.5    # pauza przed odtworzeniem testu (1-2 s)
 VB_CABLE_URL = "https://vb-audio.com/Cable/"
+# Oficjalna paczka sterownika. Celowo NIE dołączamy jej do repozytorium
+# ani do exe — kreator zawsze pobiera ją prosto z vb-audio.com.
+VB_CABLE_DOWNLOAD_URL = (
+    "https://download.vb-audio.com/Download_CABLE/"
+    "VBCABLE_Driver_Pack45.zip")
+VB_CABLE_ZIP_NAME = "VBCABLE_Driver_Pack45.zip"
+VB_CABLE_SETUP_NAME = "VBCABLE_Setup_x64.exe"
+INSTALL_PENDING_STAGES = (
+    "pobieranie", "instalator_uruchomiony", "oczekuje_restartu")
 DISCORD_SETUP_TEXT = (
-    "1. Zainstaluj darmowy VB-CABLE i zrestartuj komputer.\n"
-    "2. Otwórz BananVoice i kliknij „Odśwież urządzenia”. Przy START "
-    "aplikacja sama ustawi Wyjście = CABLE Input.\n"
+    "1. Jeśli brakuje kabla, kliknij „ZAINSTALUJ WSZYSTKO”. BananVoice "
+    "pobierze oficjalny VB-CABLE z vb-audio.com i uruchomi instalator "
+    "jako administrator. W instalatorze kliknij „Install Driver”, "
+    "a potem uruchom komputer ponownie.\n"
+    "2. Po restarcie otwórz BananVoice. Sam wykryje kabel i przy START "
+    "ustawi Wyjście = CABLE Input.\n"
     "3. W Discordzie otwórz: Ustawienia użytkownika → Głos i wideo → "
     "Urządzenie wejściowe (mikrofon) i wybierz CABLE Output.\n"
     "4. Nie wybieraj w Discordzie mikrofonu Realtek — wtedy kolega "
@@ -177,6 +199,369 @@ def friendly_audio_error(exc, action="uruchomić audio"):
 
 class AudioStartError(RuntimeError):
     """Błąd audio z gotowym polskim komunikatem dla użytkownika."""
+
+
+class CableInstallError(RuntimeError):
+    """Błąd kreatora VB-CABLE z gotowym polskim komunikatem."""
+
+
+# --------------------------------------------------------------------------
+# Kreator VB-CABLE: pobranie z oficjalnej strony, instalator jako
+# administrator, znacznik restartu i wykrycie kabla po restarcie.
+# Sterownik nie jest częścią repozytorium ani exe.
+# --------------------------------------------------------------------------
+def app_state_path():
+    """Plik znacznika instalacji w danych aplikacji użytkownika."""
+    override = os.environ.get("BANANVOICE_STATE")
+    if override:
+        return override
+    base = (os.environ.get("LOCALAPPDATA")
+            or os.environ.get("APPDATA"))
+    if base:
+        return os.path.join(base, APP_NAME, "vb-cable-install.json")
+    return os.path.join(os.path.expanduser("~"), ".bananvoice",
+                        "vb-cable-install.json")
+
+
+def read_install_marker(path=None):
+    """Czyta znacznik instalacji; brak/uszkodzony plik daje pusty słownik."""
+    path = path or app_state_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_install_marker(stage, path=None, details=None):
+    """Zapisuje etap instalacji atomowo, żeby przetrwał restart komputera."""
+    path = path or app_state_path()
+    data = {
+        "stage": stage,
+        "updated_at": datetime.datetime.now().astimezone().isoformat(
+            timespec="seconds"),
+    }
+    if details:
+        data["details"] = details
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+    return data
+
+
+def install_wizard_action(cable_present, marker):
+    """Co ma zrobić kreator przy starcie aplikacji?
+
+    Zwraca: „gotowe” (kabel pojawił się po restarcie), „ponow”
+    (instalacja była zaczęta, ale kabla dalej nie ma), „zapytaj”
+    (pierwsze uruchomienie bez kabla) albo „nic”.
+    """
+    stage = str((marker or {}).get("stage") or "")
+    if cable_present:
+        return "gotowe" if stage in INSTALL_PENDING_STAGES else "nic"
+    if stage == "pominieto":
+        return "nic"
+    if stage in INSTALL_PENDING_STAGES:
+        return "ponow"
+    return "zapytaj"
+
+
+def _is_official_vb_cable_url(url):
+    parsed = urllib.parse.urlparse(url)
+    return (parsed.scheme == "https"
+            and parsed.hostname in ("vb-audio.com", "www.vb-audio.com",
+                                    "download.vb-audio.com")
+            and parsed.path.endswith("/" + VB_CABLE_ZIP_NAME))
+
+
+def download_vb_cable(destination_dir, on_progress=None, opener=None,
+                      url=VB_CABLE_DOWNLOAD_URL):
+    """Pobiera oficjalną paczkę VB-CABLE i raportuje postęp.
+
+    on_progress(pobrane_bajty, calkowite_bajty_albo_None, procent_albo_None)
+    """
+    if not _is_official_vb_cable_url(url):
+        raise CableInstallError(
+            "Nie pobieram VB-CABLE z nieoficjalnego adresu.\n"
+            "Kreator może pobierać sterownik tylko z vb-audio.com.")
+    os.makedirs(destination_dir, exist_ok=True)
+    final_path = os.path.join(destination_dir, VB_CABLE_ZIP_NAME)
+    part_path = final_path + ".part"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "BananVoice/1.0 (+https://vb-audio.com/Cable/)"})
+    open_url = opener or (lambda req: urllib.request.urlopen(req, timeout=30))
+    downloaded = 0
+    try:
+        with open_url(request) as response:
+            headers = getattr(response, "headers", None)
+            total = None
+            if headers is not None:
+                try:
+                    total = int(headers.get("Content-Length") or 0) or None
+                except (TypeError, ValueError):
+                    total = None
+            with open(part_path, "wb") as handle:
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    downloaded += len(chunk)
+                    if on_progress is not None:
+                        percent = (min(100.0, downloaded * 100.0 / total)
+                                   if total else None)
+                        on_progress(downloaded, total, percent)
+        if total and downloaded != total:
+            raise CableInstallError(
+                "Pobieranie VB-CABLE urwało się w połowie "
+                f"({downloaded} z {total} bajtów).\n"
+                "Sprawdź internet i kliknij „ZAINSTALUJ WSZYSTKO” "
+                "jeszcze raz.")
+        if not zipfile.is_zipfile(part_path):
+            raise CableInstallError(
+                "Pobrany plik VB-CABLE nie jest poprawną paczką ZIP.\n"
+                "Może strona vb-audio.com chwilowo nie działa. "
+                "Spróbuj ponownie za chwilę.")
+        with zipfile.ZipFile(part_path) as archive:
+            names = [os.path.basename(name).casefold()
+                     for name in archive.namelist()]
+        if VB_CABLE_SETUP_NAME.casefold() not in names:
+            raise CableInstallError(
+                "W pobranej paczce VB-CABLE brakuje instalatora "
+                f"{VB_CABLE_SETUP_NAME}.\n"
+                "Nie uruchamiam nieznanych plików. Spróbuj pobrać "
+                "jeszcze raz z oficjalnej strony vb-audio.com.")
+        os.replace(part_path, final_path)
+    except CableInstallError:
+        try:
+            os.remove(part_path)
+        except OSError:
+            pass
+        raise
+    except urllib.error.HTTPError as exc:
+        raise CableInstallError(
+            "Nie udało się pobrać VB-CABLE z vb-audio.com "
+            f"(serwer odpowiedział błędem {exc.code}).\n"
+            "Sprawdź internet i spróbuj ponownie za chwilę.") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise CableInstallError(
+            "Nie udało się pobrać VB-CABLE z vb-audio.com.\n"
+            "Sprawdź, czy komputer ma internet, i kliknij "
+            "„ZAINSTALUJ WSZYSTKO” jeszcze raz.\n\n"
+            f"Szczegóły techniczne: {exc}") from exc
+    if on_progress is not None:
+        on_progress(downloaded, total or downloaded, 100.0)
+    return final_path
+
+
+def extract_vb_cable(zip_path, destination_dir):
+    """Wypakowuje paczkę bezpiecznie i zwraca ścieżkę instalatora x64."""
+    os.makedirs(destination_dir, exist_ok=True)
+    destination = os.path.abspath(destination_dir)
+    setup_path = None
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            for member in archive.infolist():
+                target = os.path.abspath(
+                    os.path.join(destination, member.filename))
+                if os.path.commonpath([destination, target]) != destination:
+                    raise CableInstallError(
+                        "Paczka VB-CABLE zawiera niebezpieczną ścieżkę "
+                        "pliku, więc jej nie wypakowuję.\n"
+                        "Pobierz ją jeszcze raz z vb-audio.com.")
+                archive.extract(member, destination)
+                if os.path.basename(member.filename).casefold() == \
+                        VB_CABLE_SETUP_NAME.casefold():
+                    setup_path = target
+    except CableInstallError:
+        raise
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise CableInstallError(
+            "Nie udało się wypakować paczki VB-CABLE.\n"
+            "Pobierz ją jeszcze raz przyciskiem „ZAINSTALUJ WSZYSTKO”.\n\n"
+            f"Szczegóły techniczne: {exc}") from exc
+    if not setup_path or not os.path.isfile(setup_path):
+        raise CableInstallError(
+            "Po wypakowaniu VB-CABLE brakuje instalatora "
+            f"{VB_CABLE_SETUP_NAME}.\n"
+            "Nie uruchamiam innych plików z paczki.")
+    return setup_path
+
+
+def launch_setup_as_admin(setup_path, shell_execute=None, wait=True):
+    """Uruchamia instalator VB-CABLE jako administrator (okno UAC).
+
+    Domyślnie czeka, aż okno instalatora zostanie zamknięte, żeby
+    BananVoice mógł dopiero potem kazać uruchomić komputer ponownie.
+    """
+    if not os.path.isfile(setup_path):
+        raise CableInstallError(
+            "Nie znaleziono instalatora VB-CABLE:\n" + str(setup_path))
+    if shell_execute is not None:
+        result = shell_execute(setup_path)
+        if isinstance(result, dict):
+            return result
+        if result is True:
+            return {"exit_code": 0}
+        if isinstance(result, int) and result > 32:
+            return {"exit_code": 0}
+        raise CableInstallError(
+            "Windows nie uruchomił instalatora VB-CABLE jako "
+            "administrator. Najczęściej znaczy to, że w oknie UAC "
+            "kliknięto „Nie”.\n"
+            "Kliknij „ZAINSTALUJ WSZYSTKO” jeszcze raz i w oknie "
+            "Windows wybierz „Tak”.")
+    if os.name != "nt":
+        raise CableInstallError(
+            "Instalator VB-CABLE działa tylko w Windows.\n"
+            "Na tym komputerze nie mogę go uruchomić jako administrator.")
+
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", ctypes.c_ulong),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    info = ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+    info.hwnd = None
+    info.lpVerb = "runas"    # uruchom jako administrator (UAC)
+    info.lpFile = os.path.abspath(setup_path)
+    info.lpParameters = None
+    info.lpDirectory = os.path.dirname(os.path.abspath(setup_path))
+    info.nShow = 1           # SW_SHOWNORMAL
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error_code = kernel32.GetLastError()
+        if error_code == 1223:  # ERROR_CANCELLED — odmowa w UAC
+            raise CableInstallError(
+                "Anulowano zgodę administratora w oknie Windows (UAC), "
+                "więc VB-CABLE się nie zainstalował.\n"
+                "Kliknij „ZAINSTALUJ WSZYSTKO” jeszcze raz i w oknie "
+                "Windows wybierz „Tak”.")
+        raise CableInstallError(
+            "Windows nie uruchomił instalatora VB-CABLE jako "
+            f"administrator (błąd {error_code}).\n"
+            "Spróbuj jeszcze raz. Jeśli błąd wraca, pobierz VB-CABLE "
+            "ręcznie ze strony vb-audio.com/Cable i uruchom "
+            f"{VB_CABLE_SETUP_NAME} jako administrator.")
+    exit_code = None
+    if info.hProcess:
+        try:
+            if wait:
+                kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+                code = wintypes.DWORD()
+                if kernel32.GetExitCodeProcess(
+                        info.hProcess, ctypes.byref(code)):
+                    exit_code = int(code.value)
+        finally:
+            kernel32.CloseHandle(info.hProcess)
+    return {"exit_code": exit_code}
+
+
+def build_restart_command():
+    """Polecenie restartu Windows po instalacji sterownika."""
+    return ["shutdown.exe", "/r", "/t", "5", "/c",
+            "BananVoice: restart po instalacji VB-CABLE"]
+
+
+def restart_windows(runner=None):
+    """Uruchamia komputer ponownie — tylko po zgodzie użytkownika w GUI."""
+    if runner is not None:
+        return runner(build_restart_command())
+    if os.name != "nt":
+        raise CableInstallError(
+            "Automatyczny restart działa tylko w Windows. "
+            "Uruchom komputer ponownie ręcznie.")
+    return subprocess.Popen(build_restart_command(), shell=False)
+
+
+def run_vb_cable_installer(on_status=None, on_progress=None, opener=None,
+                           shell_execute=None, marker_path=None,
+                           base_dir=None):
+    """Cały kreator: pobierz -> wypakuj -> instalator admin -> restart.
+
+    Zwraca słownik z etapem „oczekuje_restartu”. GUI po powrocie pyta,
+    czy w instalatorze kliknięto „Install Driver”, i każe zrestartować.
+    """
+    def status(text):
+        if on_status is not None:
+            on_status(text)
+
+    work_dir = tempfile.mkdtemp(prefix="bananvoice-vbcable-", dir=base_dir)
+    try:
+        write_install_marker("pobieranie", marker_path,
+                             {"folder": work_dir})
+        status("⬇ Pobieram oficjalny VB-CABLE z vb-audio.com…")
+        zip_path = download_vb_cable(work_dir, on_progress=on_progress,
+                                     opener=opener)
+        status("📦 Wypakowuję VB-CABLE…")
+        setup_path = extract_vb_cable(
+            zip_path, os.path.join(work_dir, "wypakowane"))
+        write_install_marker(
+            "instalator_uruchomiony", marker_path,
+            {"folder": work_dir, "instalator": setup_path})
+        status("🛡️ Uruchamiam instalator jako administrator — "
+               "w oknie Windows kliknij „Tak”, a w instalatorze "
+               "„Install Driver”.")
+        result = launch_setup_as_admin(setup_path,
+                                       shell_execute=shell_execute,
+                                       wait=True)
+        write_install_marker(
+            "oczekuje_restartu", marker_path,
+            {"folder": work_dir, "instalator": setup_path,
+             "kod_wyjscia_instalatora": result.get("exit_code")})
+        status("🔄 VB-CABLE zainstalowany — uruchom komputer ponownie, "
+               "potem otwórz BananVoice.")
+        log_error("Kreator VB-CABLE: instalator zakończony, czeka restart",
+                  details=f"Folder: {work_dir}\nInstalator: {setup_path}\n"
+                          f"Wynik: {result}")
+        return {"stage": "oczekuje_restartu", "folder": work_dir,
+                "zip": zip_path, "setup": setup_path, "result": result}
+    except CableInstallError as exc:
+        try:
+            write_install_marker("blad", marker_path,
+                                 {"folder": work_dir, "blad": str(exc)})
+        except Exception:
+            pass
+        log_error("Kreator VB-CABLE nie zadziałał", exc,
+                  details=f"Folder roboczy: {work_dir}")
+        raise
+    except Exception as exc:
+        message = (
+            "Kreator VB-CABLE zatrzymał się z nieoczekiwanym błędem.\n"
+            "Spróbuj jeszcze raz. Jeśli błąd wraca, zainstaluj VB-CABLE "
+            "ręcznie ze strony vb-audio.com/Cable i uruchom komputer "
+            f"ponownie.\n\nSzczegóły techniczne: {exc}\n"
+            f"Log zapisano w pliku:\n{log_path()}")
+        try:
+            write_install_marker("blad", marker_path,
+                                 {"folder": work_dir, "blad": message})
+        except Exception:
+            pass
+        log_error("Kreator VB-CABLE: nieoczekiwany błąd", exc)
+        raise CableInstallError(message) from exc
 
 
 # --------------------------------------------------------------------------
@@ -1473,14 +1858,53 @@ def run_gui():
     routing_detail.grid(row=1, column=0, sticky="w", padx=14,
                         pady=(0, 12))
     routing_btn = RoundedButton(
-        routing_card, "⬇  Pobierz / zainstaluj VB-CABLE",
-        lambda: webbrowser.open(VB_CABLE_URL),
+        routing_card, "🚀  ZAINSTALUJ WSZYSTKO",
+        lambda: None,
         fill=ACCENT, hover="#ffe45c", fg="#3a2d00",
-        font_size=10, height=52)
+        font_size=11, height=52)
     routing_btn.grid(row=0, column=1, rowspan=2, sticky="ew",
                      padx=(8, 14), pady=12)
     routing_card.columnconfigure(0, weight=3)
     routing_card.columnconfigure(1, weight=2)
+    # Pasek postępu pobierania VB-CABLE (widoczny tylko w kreatorze).
+    install_state = {"busy": False, "percent": None}
+    install_progress = tk.Canvas(routing_card, height=34, bg=CARD,
+                                 highlightthickness=0)
+    install_progress.grid(row=2, column=0, columnspan=2, sticky="ew",
+                          padx=14, pady=(0, 12))
+    install_progress.grid_remove()
+
+    def draw_install_progress():
+        install_progress.delete("all")
+        width = max(200, install_progress.winfo_width())
+        percent = install_state["percent"]
+        rounded_rect(install_progress, 1, 14, width - 1, 28, 7,
+                     fill="#11163a", outline="")
+        if percent is not None and percent > 0:
+            fill_width = int((width - 4) * max(0.0, min(100.0, percent))
+                             / 100.0)
+            if fill_width > 8:
+                rounded_rect(install_progress, 2, 14, 2 + fill_width, 28,
+                             7, fill=GREEN, outline="")
+        label = ("Pobieranie VB-CABLE…"
+                 if percent is None else
+                 f"Pobieranie VB-CABLE: {percent:.0f}%")
+        install_progress.create_text(2, 2, text=label, anchor="nw",
+                                     fill=FG, font=(FONT, 9, "bold"))
+
+    install_progress.bind("<Configure>",
+                          lambda _e: draw_install_progress())
+
+    def show_install_progress(percent=None):
+        install_state["percent"] = percent
+        install_progress.grid()
+        draw_install_progress()
+        root.update_idletasks()
+
+    def hide_install_progress():
+        install_state["percent"] = None
+        install_progress.grid_remove()
+        root.update_idletasks()
 
     # --- Urządzenia ----------------------------------------------------------
     dev_frame = card(content)
@@ -1550,14 +1974,22 @@ def run_gui():
             bg, fg = "#0d3d24", GREEN
         else:
             title = "❌ BRAK KABLA — Discord usłyszy normalny głos!"
-            detail = ("Zainstaluj VB-CABLE, zrestartuj komputer i kliknij "
-                      "„Odśwież urządzenia”. Potem w Discordzie: Głos i "
-                      "wideo → Mikrofon = CABLE Output. Wyłącz Krisp i "
-                      "anulowanie echa, jeśli efekt znika.")
+            detail = ("Kliknij „ZAINSTALUJ WSZYSTKO”: pobiorę oficjalny "
+                      "VB-CABLE z vb-audio.com i uruchomię instalator "
+                      "jako administrator. Potem restart komputera, "
+                      "a w Discordzie Mikrofon = CABLE Output.")
             bg, fg = "#451b2c", "#ff8fa0"
         routing_card.configure(bg=bg, highlightbackground=fg)
         routing_title.configure(text=title, bg=bg, fg=fg)
         routing_detail.configure(text=detail, bg=bg)
+        install_progress.configure(bg=bg)
+        if not install_state["busy"]:
+            if cable is not None:
+                routing_btn.set_text("✅  VB-CABLE gotowy")
+                routing_btn.set_colors(GREEN, GREEN_DARK, "#54ef9f")
+            else:
+                routing_btn.set_text("🚀  ZAINSTALUJ WSZYSTKO")
+                routing_btn.set_colors(ACCENT, "#3a2d00", "#ffe45c")
         root.update_idletasks()
         return cable
 
@@ -1648,7 +2080,7 @@ def run_gui():
         elif not inputs:
             set_status("❌ Nie znaleziono mikrofonu — podłącz i odśwież")
         elif cable is None:
-            set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
+            set_status("❌ BRAK KABLA — kliknij ZAINSTALUJ WSZYSTKO")
         elif engine.running:
             set_status("WŁĄCZONY — WYJŚCIE NA DISCORD: CABLE Input",
                        on=True)
@@ -1663,7 +2095,7 @@ def run_gui():
             return
         selected_name = output_box.get()
         if find_cable_input(outputs) is None:
-            set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
+            set_status("❌ BRAK KABLA — kliknij ZAINSTALUJ WSZYSTKO")
         elif is_speaker_output_name(selected_name):
             set_status("⚠️ Głośniki wybrane — START przełączy na kabel")
         elif is_cable_input_name(selected_name):
@@ -1676,6 +2108,191 @@ def run_gui():
 
     input_box.bind("<<ComboboxSelected>>", on_input_selected)
     output_box.bind("<<ComboboxSelected>>", on_output_selected)
+
+    # --- Kreator VB-CABLE: pobierz, zainstaluj, restart, wykryj kabel ------
+    def start_install_wizard(confirmed=False):
+        """ZAINSTALUJ WSZYSTKO: oficjalny VB-CABLE + instalator admin."""
+        if install_state["busy"]:
+            set_status("⏳ Kreator VB-CABLE już działa — poczekaj chwilę")
+            return
+        if engine.running:
+            messagebox.showwarning(
+                APP_NAME,
+                "Najpierw kliknij STOP, potem instaluj VB-CABLE.")
+            return
+        refresh_devices()
+        if find_cable_input(outputs) is not None:
+            auto_select_cable()
+            if read_install_marker().get("stage") in \
+                    INSTALL_PENDING_STAGES:
+                write_install_marker("gotowe")
+            set_status("✅ VB-CABLE gotowy — WYJŚCIE NA DISCORD: "
+                       "CABLE Input", on=True)
+            messagebox.showinfo(
+                "VB-CABLE gotowy",
+                "Kabel już działa. BananVoice sam ustawił wyjście na "
+                "CABLE Input.\n\nPamiętaj w Discordzie: Ustawienia "
+                "użytkownika → Głos i wideo → Mikrofon = CABLE Output. "
+                "Wyłącz Krisp i anulowanie echa, jeśli efekt znika.\n\n"
+                "Potem w BananVoice wybierz głos i kliknij START.")
+            return
+        if not confirmed and not messagebox.askyesno(
+                "Zainstalować VB-CABLE automatycznie?",
+                "Brak wirtualnego kabla, więc Discord słyszy Twój "
+                "normalny głos.\n\nZrobię wszystko sam:\n"
+                "1. Pobierzę oficjalny VB-CABLE z vb-audio.com "
+                "(sterownik nie jest dołączony do BananVoice).\n"
+                "2. Wypakuję go i uruchomię instalator jako "
+                "administrator — w oknie Windows klikniesz „Tak”.\n"
+                "3. W instalatorze klikniesz „Install Driver”.\n"
+                "4. Potem uruchomisz komputer ponownie, a BananVoice "
+                "sam wykryje kabel.\n\nZaczynamy?"):
+            set_status("❌ BRAK KABLA — kliknij ZAINSTALUJ WSZYSTKO, "
+                       "gdy będziesz gotowy")
+            return
+
+        install_state["busy"] = True
+        routing_btn.set_text("⏳  INSTALUJĘ VB-CABLE…")
+        routing_btn.set_colors(ACCENT, "#3a2d00", "#ffe45c")
+        show_install_progress(0.0)
+        set_status("⬇ Pobieram oficjalny VB-CABLE z vb-audio.com…")
+        log_error("Kliknięto ZAINSTALUJ WSZYSTKO")
+
+        def progress(downloaded, total, percent):
+            def draw():
+                show_install_progress(percent)
+                if percent is not None:
+                    set_status(
+                        f"⬇ Pobieram VB-CABLE: {percent:.0f}% "
+                        f"({downloaded // 1024} KB)")
+            root.after(0, draw)
+
+        def wizard_status(text):
+            root.after(0, lambda msg=text: set_status(msg, on=True))
+
+        def finish_error(message):
+            install_state["busy"] = False
+            hide_install_progress()
+            refresh_devices()
+            show_audio_error("Kreator VB-CABLE", message)
+
+        def finish_ok(_result):
+            install_state["busy"] = False
+            hide_install_progress()
+            refresh_devices()
+            if find_cable_input(outputs) is not None:
+                # Rzadkie, ale czasem kabel widać bez restartu.
+                write_install_marker("gotowe")
+                auto_select_cable()
+                messagebox.showinfo(
+                    "VB-CABLE działa",
+                    "Kabel już jest widoczny i BananVoice ustawił "
+                    "CABLE Input.\n\nW Discordzie ustaw Mikrofon = "
+                    "CABLE Output, potem wybierz głos i kliknij START.")
+                return
+            if not messagebox.askyesno(
+                    "Czy VB-CABLE się zainstalował?",
+                    "Instalator został zamknięty.\n\nCzy kliknąłeś "
+                    "w nim „Install Driver” i pokazała się informacja, "
+                    "że sterownik został zainstalowany?"):
+                write_install_marker("blad", details={
+                    "blad": "Użytkownik nie potwierdził Install Driver"})
+                set_status("❌ VB-CABLE niepotwierdzony — kliknij "
+                           "ZAINSTALUJ WSZYSTKO jeszcze raz")
+                update_routing_banner()
+                return
+            # Znacznik już jest zapisany jako oczekuje_restartu.
+            set_status("🔄 Uruchom komputer ponownie, potem otwórz "
+                       "BananVoice — sam wykryję kabel", on=True)
+            if messagebox.askyesno(
+                    "Uruchomić komputer ponownie teraz?",
+                    "VB-CABLE potrzebuje restartu komputera, żeby "
+                    "Discord go zobaczył.\n\nZapisz otwarte rzeczy. "
+                    "Uruchomić komputer ponownie teraz?\n\n"
+                    "Po restarcie otwórz BananVoice — sam wykryję "
+                    "CABLE Input i przypomnę o CABLE Output "
+                    "w Discordzie."):
+                try:
+                    restart_windows()
+                    set_status("🔄 Komputer uruchomi się ponownie za "
+                               "5 sekund…", on=True)
+                except Exception as exc:
+                    show_audio_error(
+                        "Restart komputera",
+                        "Nie udało się samemu zrestartować komputera. "
+                        "Uruchom go ponownie ręcznie z menu Start, "
+                        f"potem otwórz BananVoice.\n\n{exc}")
+            else:
+                messagebox.showinfo(
+                    "Pamiętaj o restarcie",
+                    "Uruchom komputer ponownie ręcznie. Bez restartu "
+                    "Discord może nie zobaczyć kabla.\n\nPo restarcie "
+                    "otwórz BananVoice — sam wykryję CABLE Input.")
+
+        def work():
+            try:
+                result = run_vb_cable_installer(
+                    on_status=wizard_status, on_progress=progress)
+            except Exception as exc:
+                message = str(exc)
+                root.after(0, lambda msg=message: finish_error(msg))
+                return
+            root.after(0, lambda res=result: finish_ok(res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    routing_btn.command = start_install_wizard
+
+    def first_run_wizard_check():
+        """Kreator pierwszego uruchomienia i powrót po restarcie."""
+        cable = find_cable_input(outputs)
+        marker = read_install_marker()
+        action = install_wizard_action(cable is not None, marker)
+        log_error("Kreator pierwszego uruchomienia",
+                  details=f"Kabel: {cable}\nZnacznik: {marker}\n"
+                          f"Akcja: {action}")
+        if action == "gotowe":
+            # Po restarcie kabel jest: zaznacz koniec i przypomnij Discord.
+            write_install_marker("gotowe")
+            auto_select_cable()
+            set_status("✅ Kabel wykryty po restarcie — WYJŚCIE NA "
+                       "DISCORD: CABLE Input", on=True)
+            messagebox.showinfo(
+                "VB-CABLE działa po restarcie 🎉",
+                "Wykryłem kabel i sam ustawiłem wyjście na CABLE Input. "
+                "Nie będziesz słyszał siebie na głośnikach.\n\n"
+                "Ostatni krok w Discordzie:\n"
+                "Ustawienia użytkownika → Głos i wideo → Mikrofon = "
+                "CABLE Output.\n"
+                "Wyłącz Krisp i anulowanie echa, jeśli efekt znika.\n\n"
+                "Potem w BananVoice wybierz Hacker i kliknij START.")
+        elif action == "ponow":
+            if messagebox.askyesno(
+                    "VB-CABLE dalej nie widać",
+                    "Instalacja była już zaczęta, ale po restarcie "
+                    "dalej nie widzę CABLE Input. Może w instalatorze "
+                    "nie kliknięto „Install Driver” albo komputer nie "
+                    "został uruchomiony ponownie.\n\n"
+                    "Zainstalować VB-CABLE jeszcze raz automatycznie?"):
+                start_install_wizard(confirmed=True)
+            else:
+                set_status("❌ BRAK KABLA — kliknij ZAINSTALUJ "
+                           "WSZYSTKO, gdy będziesz gotowy")
+        elif action == "zapytaj":
+            if messagebox.askyesno(
+                    "Pierwsze uruchomienie BananVoice",
+                    "Brakuje wirtualnego kabla VB-CABLE, bez którego "
+                    "kolega na Discordzie usłyszy Twój normalny głos.\n\n"
+                    "Zainstalować wszystko automatycznie?\n"
+                    "Pobierzę oficjalny VB-CABLE z vb-audio.com, "
+                    "uruchomię instalator jako administrator, klikniesz "
+                    "„Install Driver”, a potem uruchomisz komputer "
+                    "ponownie."):
+                start_install_wizard(confirmed=True)
+            else:
+                write_install_marker("pominieto")
+                set_status("❌ BRAK KABLA — instalator czeka pod "
+                           "przyciskiem ZAINSTALUJ WSZYSTKO")
 
     refresh_btn = RoundedButton(dev_frame, "↻  Odśwież urządzenia",
                                 refresh_devices, font_size=10, height=38)
@@ -1772,18 +2389,18 @@ def run_gui():
     def show_missing_cable():
         """Duży komunikat, gdy Discord słyszałby normalny głos."""
         update_routing_banner()
-        set_status("❌ BRAK KABLA — zainstaluj VB-CABLE i odśwież")
+        set_status("❌ BRAK KABLA — kliknij ZAINSTALUJ WSZYSTKO")
         message = (
             "BRAK KABLA — Discord usłyszy Twój normalny głos!\n\n"
             "Nie uruchamiam modulatora na głośnikach, bo wtedy Ty "
             "słyszałbyś siebie, a kolega na Discordzie dalej słyszałby "
             "normalny mikrofon.\n\n" + DISCORD_SETUP_TEXT +
-            "\n\nOtworzyć teraz stronę pobrania VB-CABLE?")
+            "\n\nZainstalować teraz wszystko automatycznie?")
         log_error("START zablokowany w GUI: brak VB-CABLE",
                   details=message)
         if messagebox.askyesno(
                 "BRAK KABLA — zainstaluj VB-CABLE", message):
-            webbrowser.open(VB_CABLE_URL)
+            start_install_wizard(confirmed=True)
 
     def ensure_real_microphone(action):
         """Zwraca (id, nazwa) prawdziwego mikrofonu albo None po błędzie."""
@@ -2000,10 +2617,10 @@ def run_gui():
     tk.Label(info_frame, text=info, bg=CARD, fg="#e8eaff", justify="left",
              font=(FONT, 10), wraplength=560).pack(anchor="w", padx=14)
     cable_btn = RoundedButton(
-        info_frame, "⬇  Pobierz / zainstaluj VB-CABLE  ↗",
-        lambda: webbrowser.open(VB_CABLE_URL),
+        info_frame, "🚀  ZAINSTALUJ WSZYSTKO",
+        start_install_wizard,
         fill=ACCENT, hover="#ffe45c", fg="#3a2d00",
-        font_size=10, height=42)
+        font_size=11, height=42)
     cable_btn.pack(anchor="e", padx=14, pady=(7, 12))
     cable_btn.configure(width=300)
 
@@ -2028,6 +2645,8 @@ def run_gui():
     on_echo()
     root.after(50, lambda: (draw_header(), draw_status(), draw_meter(),
                             pitch_slider.refresh(), echo_slider.refresh()))
+    # Kreator pierwszego uruchomienia / powrót po restarcie z kablem.
+    root.after(450, first_run_wizard_check)
     root.mainloop()
     return 0
 
@@ -2338,6 +2957,92 @@ def self_test():
         raise AssertionError("TEST do CABLE Input powinien być zablokowany")
     except AudioStartError as exc:
         assert "nie może iść do CABLE Input" in str(exc)
+
+    # Kreator VB-CABLE: oficjalny adres, znacznik restartu, pobieranie
+    # z postępem, bezpieczne wypakowanie i instalator jako administrator.
+    # Sterownik nie jest w repo — test używa fałszywej paczki w pamięci.
+    import io
+    assert _is_official_vb_cable_url(VB_CABLE_DOWNLOAD_URL)
+    assert not _is_official_vb_cable_url(
+        "https://example.com/VBCABLE_Driver_Pack45.zip")
+    assert install_wizard_action(False, {}) == "zapytaj"
+    assert install_wizard_action(False, {"stage": "pominieto"}) == "nic"
+    assert install_wizard_action(
+        False, {"stage": "oczekuje_restartu"}) == "ponow"
+    assert install_wizard_action(
+        True, {"stage": "oczekuje_restartu"}) == "gotowe"
+    assert install_wizard_action(True, {"stage": "gotowe"}) == "nic"
+    assert build_restart_command()[:3] == ["shutdown.exe", "/r", "/t"]
+
+    fake_zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(fake_zip_buffer, "w") as archive:
+        archive.writestr(VB_CABLE_SETUP_NAME, b"fake installer")
+        archive.writestr("vbaudio_cable64_win10.sys", b"fake driver")
+    fake_zip_bytes = fake_zip_buffer.getvalue()
+
+    class FakeResponse:
+        headers = {"Content-Length": str(len(fake_zip_bytes))}
+
+        def __init__(self):
+            self._buffer = io.BytesIO(fake_zip_bytes)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size=-1):
+            return self._buffer.read(size)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        marker = os.path.join(tmp, "stan", "vb-cable-install.json")
+        write_install_marker("oczekuje_restartu", marker)
+        assert read_install_marker(marker)["stage"] == \
+            "oczekuje_restartu"
+
+        progress_values = []
+        launched = []
+        statuses = []
+        result = run_vb_cable_installer(
+            on_status=statuses.append,
+            on_progress=lambda done, total, percent:
+                progress_values.append(percent),
+            opener=lambda _request: FakeResponse(),
+            shell_execute=lambda path: launched.append(path) or 42,
+            marker_path=marker, base_dir=tmp)
+        assert result["stage"] == "oczekuje_restartu"
+        assert os.path.basename(result["setup"]) == VB_CABLE_SETUP_NAME
+        assert launched == [result["setup"]]
+        assert progress_values and progress_values[-1] == 100.0
+        assert any("Install Driver" in text for text in statuses)
+        assert any("ponownie" in text for text in statuses)
+        assert read_install_marker(marker)["stage"] == \
+            "oczekuje_restartu"
+        # Po restarcie z kablem kreator ma zakończyć i przypomnieć Discord.
+        assert install_wizard_action(
+            True, read_install_marker(marker)) == "gotowe"
+
+        # Odmowa UAC daje polski komunikat, a nie cichy błąd.
+        try:
+            launch_setup_as_admin(result["setup"],
+                                  shell_execute=lambda _path: 5)
+            raise AssertionError("Odmowa UAC powinna zgłosić błąd")
+        except CableInstallError as exc:
+            assert "administrator" in str(exc)
+            assert "Tak" in str(exc)
+
+        # Niebezpieczna ścieżka w ZIP nie może wyjść poza folder.
+        evil_zip = os.path.join(tmp, "evil.zip")
+        with zipfile.ZipFile(evil_zip, "w") as archive:
+            archive.writestr("../evil.txt", "evil")
+            archive.writestr(VB_CABLE_SETUP_NAME, b"fake")
+        try:
+            extract_vb_cable(evil_zip, os.path.join(tmp, "wypakowane"))
+            raise AssertionError("ZIP slip powinien być zablokowany")
+        except CableInstallError as exc:
+            assert "niebezpieczną" in str(exc)
+        assert not os.path.exists(os.path.join(tmp, "evil.txt"))
 
     # Lista urządzeń nie może crashować bez sounddevice/mikrofonu.
     inputs, outputs = list_devices()

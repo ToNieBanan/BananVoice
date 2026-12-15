@@ -14,13 +14,29 @@ Pobierz **BananVoice.exe** z Releases v1.0 i uruchom. Nie trzeba nic instalować
 
 ## Jak używać
 
-1. Zainstaluj darmowy **VB-CABLE** ze strony <https://vb-audio.com/Cable/>
-   i zrestartuj komputer.
-2. Otwórz BananVoice. Duży status u góry ma pokazywać
-   **✅ WYJŚCIE NA DISCORD: CABLE Input**. Aplikacja sama wykrywa kabel
-   i ustawia go jako wyjście. Jeśli pokazuje **❌ BRAK KABLA**, kliknij
-   **Pobierz / zainstaluj VB-CABLE**, zainstaluj, zrestartuj komputer
-   i kliknij **Odśwież urządzenia**.
+1. Otwórz BananVoice. Jeśli brakuje kabla, kreator pierwszego
+   uruchomienia sam zaproponuje instalację. Możesz też kliknąć duży
+   przycisk **🚀 ZAINSTALUJ WSZYSTKO**. BananVoice:
+   - pobiera oficjalną paczkę **VBCABLE_Driver_Pack45.zip** prosto
+     z <https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip>
+     i pokazuje pasek postępu pobierania,
+   - wypakowuje ją do folderu tymczasowego,
+   - uruchamia **VBCABLE_Setup_x64.exe** jako administrator — w oknie
+     Windows (UAC) kliknij **Tak**, a w instalatorze **Install Driver**,
+   - po zamknięciu instalatora każe uruchomić komputer ponownie
+     (może też zrestartować go od razu po Twojej zgodzie) i zapisuje
+     znacznik instalacji.
+   
+   Sterownik VB-CABLE **nie jest dołączony** do repozytorium ani do
+   `BananVoice.exe` — zawsze pobiera się z oficjalnej strony
+   vb-audio.com. Ręczna strona producenta:
+   <https://vb-audio.com/Cable/>.
+2. Po restarcie otwórz BananVoice. Sam wykryje kabel, ustawi wyjście
+   na **CABLE Input** i przypomni o ustawieniu Discorda. Duży status
+   u góry ma pokazywać **✅ WYJŚCIE NA DISCORD: CABLE Input**.
+   Jeśli dalej pokazuje **❌ BRAK KABLA**, kreator zaproponuje
+   instalację jeszcze raz — najczęstsza przyczyna to pominięte
+   **Install Driver** albo brak restartu.
 3. Wybierz prawdziwy **mikrofon** (np. Realtek). Nie wybieraj
    **CABLE Output** jako mikrofonu w BananVoice — to wirtualny mikrofon
    dla Discorda.
@@ -71,8 +87,9 @@ kabla. Sprawdź po kolei:
    na **CABLE Output**, a nie Realtek/Microphone Array.
 3. W Discordzie wyłącz **Krisp** i **anulowanie echa**, jeśli efekt
    jest słaby.
-4. Jeśli BananVoice pokazuje **BRAK KABLA**, zainstaluj VB-CABLE,
-   zrestartuj komputer i kliknij **Odśwież urządzenia**.
+4. Jeśli BananVoice pokazuje **BRAK KABLA**, kliknij
+   **🚀 ZAINSTALUJ WSZYSTKO**, w instalatorze wybierz **Install Driver**
+   i uruchom komputer ponownie.
 
 ## Gdy START albo TEST GŁOSU zgłosi błąd
 
