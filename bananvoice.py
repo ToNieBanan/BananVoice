@@ -43,7 +43,10 @@ EFFECT_KEYS = [k for k, _ in EFFECTS]
 
 # Bazowa zmiana wysokości głosu dla efektu (mnożnik częstotliwości).
 BASE_PITCH = {
-    "hacker": 2.0 ** (-4.5 / 12.0),  # głęboki zamaskowany głos: -4,5 półtonu
+    # Dopasowane do analizy filmu Astka/Hakersona: w grze głos hackera
+    # ma medianę ok. 125-145 Hz przy ciemnym widmie, więc obniżamy
+    # o 5,5 półtonu (dziecięcy głos ok. 200 Hz ląduje wtedy ok. 145 Hz).
+    "hacker": 2.0 ** (-5.5 / 12.0),
     "dziecko": 1.45,
     "bardzo_niski": 0.38,
     "wysoki": 1.35,
@@ -90,7 +93,7 @@ class VoiceEffect:
         self._pitch_pos = 0.0
         self._echo_buf = np.zeros(int(self.sr * 0.32), dtype=np.float32)
         self._echo_idx = 0
-        self._short_echo_buf = np.zeros(int(self.sr * 0.11), dtype=np.float32)
+        self._short_echo_buf = np.zeros(int(self.sr * 0.08), dtype=np.float32)
         self._short_echo_idx = 0
         self._lp = 0.0                  # stan filtru dolnoprzepustowego
         self._hp = 0.0                  # stan filtru górnoprzepustowego
@@ -167,7 +170,7 @@ class VoiceEffect:
         return hist[lo] * (1.0 - frac) + hist[lo + 1] * frac
 
     def _echo(self, x, feedback, mix=0.55, short=False):
-        """Echo z bufora kołowego (0,32 s, a krótkie 0,11 s dla hackera)."""
+        """Echo z bufora kołowego (0,32 s, a krótkie 0,08 s dla hackera)."""
         if short:
             buf = self._short_echo_buf
             start = self._short_echo_idx
@@ -238,14 +241,18 @@ class VoiceEffect:
         eff = self.effect
 
         if eff == "hacker":
-            # Zamaskowany głos jak z filmów: czysty obniżony głos dominuje
-            # (mowa zostaje zrozumiała), a lekka modulacja pierścieniowa
-            # dokłada metaliczny pogłos. Krótkie echo 0,11 s.
-            metallic = self._ring_mod(y, 58.0)
-            y = self._lowpass(self._drive((y * 0.82 + metallic * 0.34) * 1.25,
-                                          1.35), 0.42)
-            y = self._echo(y, feedback=max(0.12, self._smooth_echo * 0.35),
-                           mix=0.18, short=True)
+            # Zamaskowany głos jak u Hakersona w grze: analiza filmu
+            # pokazała ciemne widmo (centroid ok. 1,6-1,9 kHz, mało
+            # wysokich tonów), więc mocniej przycinamy górę filtrem
+            # dolnoprzepustowym. Metaliczność jest subtelna (modulacja
+            # 45 Hz, mały udział), a echo bardzo krótkie (0,08 s),
+            # bo w filmie nie ma długiego pogłosu — mowa ma być
+            # zrozumiała i szybka jak w oryginale.
+            metallic = self._ring_mod(y, 45.0)
+            y = self._lowpass(self._drive((y * 0.88 + metallic * 0.22) * 1.3,
+                                          1.5), 0.30)
+            y = self._echo(y, feedback=max(0.08, self._smooth_echo * 0.25),
+                           mix=0.12, short=True)
         elif eff == "robot":
             y = self._drive(self._ring_mod(y, 82.0) * 1.6, 1.6)
         elif eff == "demon":
@@ -774,9 +781,9 @@ def self_test():
     assert _zero_crossings(results["bardzo_niski"][sr // 2:]) < \
         _zero_crossings(results["demon"][sr // 2:])
 
-    # Hacker: obniżenie o 4-5 półtonów, wyraźnie inny niż wejście,
-    # ale płynny (bez trzasków) i nie tak głęboki jak demon.
-    assert 2.0 ** (-5.0 / 12.0) <= BASE_PITCH["hacker"] <= 2.0 ** (-4.0 / 12.0)
+    # Hacker: obniżenie o 5-6 półtonów (jak zmierzono w filmie),
+    # wyraźnie inny niż wejście, ale płynny (bez trzasków).
+    assert 2.0 ** (-6.0 / 12.0) <= BASE_PITCH["hacker"] <= 2.0 ** (-5.0 / 12.0)
     assert float(np.mean(np.abs(results["hacker"] - voice))) > 0.05
     assert float(np.max(np.abs(np.diff(results["hacker"])))) < 0.35
     assert _zero_crossings(results["hacker"][sr // 2:]) < base_zc
