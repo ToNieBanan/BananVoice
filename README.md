@@ -14,6 +14,9 @@ Pobierz **BananVoice.exe** z Releases v1.0 i uruchom. Nie trzeba nic instalować
 1. Wybierz **mikrofon** i **wyjście** (słuchawki/głośniki albo wirtualny kabel).
 2. Kliknij duży przycisk **▶ START**.
 3. Wybierz głos dużym przyciskiem:
+   - 🕶️ **Hacker** — głęboki zamaskowany głos jak z filmów o hakerach
+     z Robloxa: obniżony, lekko metaliczny, z krótkim echem,
+     a mowa dalej zrozumiała
    - 👶 **Dziecko** — bardzo dziecięcy głos
    - 🔊 **Bardzo niski** — mega głęboki głos
    - 🎈 **Wysoki**

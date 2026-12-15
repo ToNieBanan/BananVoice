@@ -2,7 +2,7 @@
 """BananVoice — modulator głosu na żywo (Windows exe).
 
 Wybierasz mikrofon i wyjście, klikasz START i mówisz, a głos wychodzi
-wybranym głosem: dziecko, bardzo niski, wysoki, robot, demon,
+wybranym głosem: hacker, dziecko, bardzo niski, wysoki, robot, demon,
 wiewiórka, radio, kosmita albo normalny. Echo ustawiasz suwakiem.
 
 Do Discorda i gier potrzebny jest wirtualny kabel VB-CABLE:
@@ -28,6 +28,7 @@ SAMPLE_RATE = 44100
 BLOCK = 512  # mały blok = płynnie, bez zacinania
 
 EFFECTS = [
+    ("hacker", "🕶️ Hacker"),
     ("dziecko", "👶 Dziecko"),
     ("bardzo_niski", "🔊 Bardzo niski"),
     ("wysoki", "🎈 Wysoki"),
@@ -42,6 +43,7 @@ EFFECT_KEYS = [k for k, _ in EFFECTS]
 
 # Bazowa zmiana wysokości głosu dla efektu (mnożnik częstotliwości).
 BASE_PITCH = {
+    "hacker": 2.0 ** (-4.5 / 12.0),  # głęboki zamaskowany głos: -4,5 półtonu
     "dziecko": 1.45,
     "bardzo_niski": 0.38,
     "wysoki": 1.35,
@@ -88,6 +90,8 @@ class VoiceEffect:
         self._pitch_pos = 0.0
         self._echo_buf = np.zeros(int(self.sr * 0.32), dtype=np.float32)
         self._echo_idx = 0
+        self._short_echo_buf = np.zeros(int(self.sr * 0.11), dtype=np.float32)
+        self._short_echo_idx = 0
         self._lp = 0.0                  # stan filtru dolnoprzepustowego
         self._hp = 0.0                  # stan filtru górnoprzepustowego
         self._hp_in = 0.0
@@ -162,14 +166,22 @@ class VoiceEffect:
         frac = (idx - lo).astype(np.float32)
         return hist[lo] * (1.0 - frac) + hist[lo + 1] * frac
 
-    def _echo(self, x, feedback, mix=0.55):
-        """Echo z bufora kołowego (opóźnienie ok. 0,32 s)."""
-        buf = self._echo_buf
+    def _echo(self, x, feedback, mix=0.55, short=False):
+        """Echo z bufora kołowego (0,32 s, a krótkie 0,11 s dla hackera)."""
+        if short:
+            buf = self._short_echo_buf
+            start = self._short_echo_idx
+        else:
+            buf = self._echo_buf
+            start = self._echo_idx
         size = len(buf)
-        idx = (self._echo_idx + np.arange(len(x))) % size
+        idx = (start + np.arange(len(x))) % size
         delayed = buf[idx].copy()
         buf[idx] = x + delayed * feedback
-        self._echo_idx = int((self._echo_idx + len(x)) % size)
+        if short:
+            self._short_echo_idx = int((start + len(x)) % size)
+        else:
+            self._echo_idx = int((start + len(x)) % size)
         return (x + delayed * mix).astype(np.float32)
 
     def _lowpass(self, x, alpha):
@@ -225,7 +237,16 @@ class VoiceEffect:
         y = self._pitch_shift(x, self._smooth_factor)
         eff = self.effect
 
-        if eff == "robot":
+        if eff == "hacker":
+            # Zamaskowany głos jak z filmów: czysty obniżony głos dominuje
+            # (mowa zostaje zrozumiała), a lekka modulacja pierścieniowa
+            # dokłada metaliczny pogłos. Krótkie echo 0,11 s.
+            metallic = self._ring_mod(y, 58.0)
+            y = self._lowpass(self._drive((y * 0.82 + metallic * 0.34) * 1.25,
+                                          1.35), 0.42)
+            y = self._echo(y, feedback=max(0.12, self._smooth_echo * 0.35),
+                           mix=0.18, short=True)
+        elif eff == "robot":
             y = self._drive(self._ring_mod(y, 82.0) * 1.6, 1.6)
         elif eff == "demon":
             y = self._lowpass(self._drive(y * 1.5, 2.0), 0.28)
@@ -249,7 +270,7 @@ class VoiceEffect:
         elif eff == "wysoki":
             y = self._highpass(y, 0.90) * 1.25
         # Echo z suwaka działa na każdy głos (poza tymi z własnym echem).
-        if eff not in ("demon", "kosmita") and self._smooth_echo > 0.03:
+        if eff not in ("hacker", "demon", "kosmita") and self._smooth_echo > 0.03:
             y = self._echo(y, feedback=self._smooth_echo * 0.85, mix=0.5)
 
         # Miękkie ograniczenie, żeby nie trzaskało na wyjściu.
@@ -753,6 +774,13 @@ def self_test():
     assert _zero_crossings(results["bardzo_niski"][sr // 2:]) < \
         _zero_crossings(results["demon"][sr // 2:])
 
+    # Hacker: obniżenie o 4-5 półtonów, wyraźnie inny niż wejście,
+    # ale płynny (bez trzasków) i nie tak głęboki jak demon.
+    assert 2.0 ** (-5.0 / 12.0) <= BASE_PITCH["hacker"] <= 2.0 ** (-4.0 / 12.0)
+    assert float(np.mean(np.abs(results["hacker"] - voice))) > 0.05
+    assert float(np.max(np.abs(np.diff(results["hacker"])))) < 0.35
+    assert _zero_crossings(results["hacker"][sr // 2:]) < base_zc
+
     # Suwak wysokości działa też na normalnym.
     fx = VoiceEffect(sr)
     fx.set_pitch_semitones(12)
@@ -779,7 +807,8 @@ def self_test():
     assert abs(float(np.mean(radio_dc[-4000:]))) < 0.05
 
     # Cisza na wejściu = cisza na wyjściu (bez buczenia), poza szumem radia.
-    for key in ("normalny", "robot", "demon", "wiewiorka", "dziecko", "kosmita"):
+    for key in ("normalny", "hacker", "robot", "demon", "wiewiorka",
+                "dziecko", "kosmita"):
         fx = VoiceEffect(sr)
         fx.set_effect(key)
         silence = np.zeros(BLOCK * 4, dtype=np.float32)
